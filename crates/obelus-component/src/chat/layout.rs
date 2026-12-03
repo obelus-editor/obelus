@@ -148,8 +148,13 @@ pub(super) struct Piece {
 pub(super) struct LaidOut {
     /// What they were laid out against -- see `laid_against`.
     at: LaidAt,
-    /// The rows.
-    pub(super) rows: Vec<Row>,
+    /// The rows, marked with what the reader has hold of and what a search
+    /// found -- handed out as they are, not copied: see [`Chat::rows`].
+    pub(super) rows: std::sync::Arc<Vec<Row>>,
+    /// What the rows are marked with, once they have been: a laying out
+    /// takes rows from the last one, marks and all, so until they are
+    /// marked again nobody can say what they carry.
+    marks: Option<Marks>,
     /// Whether nothing has changed since they were laid out.
     ///
     /// Kept when they are not, rather than dropped, because the rows of
@@ -159,7 +164,14 @@ pub(super) struct LaidOut {
     pub(super) fresh: bool,
 }
 
-/// Rows being laid out: the ones laid out before, which of the things
+/// What a conversation's rows are marked with: what the reader has hold
+/// of, and the row a search is standing on with what it found there.
+type Marks = (
+    crate::page::Hold<(usize, Source)>,
+    Option<(usize, std::ops::Range<usize>)>,
+);
+
+/// Rows being laid out:the ones laid out before, which of the things
 /// said have been laid out this time, and the rows so far.
 struct Laying<'a> {
     /// The rows as they were last laid out.
@@ -335,23 +347,35 @@ impl Chat {
     ///
     /// A blank row between one speaker and the next: a transcript with no
     /// space in it reads as one voice.
+    ///
+    /// The rows that are kept, not a copy of them. They are asked for twice
+    /// a frame, and a frame is twelve a second while the agent is at work:
+    /// copying out every row of a long conversation each time, and throwing
+    /// the copy away, kept the loop's thread busy for a third of every
+    /// second the agent worked -- measured on a conversation in `obg`, with
+    /// nothing being laid out again at all.
     #[must_use]
-    pub fn rows(&self, width: u16) -> Vec<Row> {
-        let mut rows = self.laid_out(width);
-        // And what the reader has hold of, once there are rows to hold:
-        // the two ends of a selection are places in what was said, and
-        // which characters of which rows that is depends on the width
-        // these were just laid out at.
-        //
-        // Here rather than in what is kept, so that a drag across a long
-        // conversation does not lay the whole of it out again for every
-        // report the terminal sends.
-        self.mark_held(&mut rows);
-        if let Some((at, found)) = self.found.as_ref()
-            && let Some(row) = rows.get_mut(*at)
-        {
-            row.found = Some(found.clone());
-        }
+    pub fn rows(&self, width: u16) -> std::sync::Arc<Vec<Row>> {
+        // Against more than the width: see `laid_against`. Taken out while
+        // it is laid out again, as `lay_out` may ask for it.
+        let at = laid_against(width);
+        let kept = self.laid.borrow_mut().take();
+        let mut laid = match kept {
+            Some(laid) if laid.fresh && laid.at == at => laid,
+            // What was laid out before, stale or at another width, is where
+            // each thing said that has not moved finds its rows.
+            before => LaidOut {
+                at,
+                rows: std::sync::Arc::new(
+                    self.lay_out(width, before.as_ref().map_or(&[], |laid| &laid.rows)),
+                ),
+                marks: None,
+                fresh: true,
+            },
+        };
+        self.mark(&mut laid);
+        let rows = std::sync::Arc::clone(&laid.rows);
+        *self.laid.borrow_mut() = Some(laid);
         rows
     }
 
@@ -361,29 +385,33 @@ impl Chat {
         self.found = found;
     }
 
-    /// The rows, laid out or remembered from the last time they were.
-    fn laid_out(&self, width: u16) -> Vec<Row> {
-        // Against more than the width: see `laid_against`.
-        let at = laid_against(width);
-        if let Some(rows) = self
-            .laid
-            .borrow()
-            .as_ref()
-            .filter(|laid| laid.fresh && laid.at == at)
-            .map(|laid| laid.rows.clone())
-        {
-            return rows;
+    /// Marks the rows with what the reader has hold of and what a search
+    /// found, where they are not marked with that already.
+    ///
+    /// On the kept rows rather than on each laying out, so that a drag
+    /// across a long conversation does not lay the whole of it out again for
+    /// every report the terminal sends: the two ends of a selection are
+    /// places in what was said, and which characters of which rows that is
+    /// depends only on the rows. Every mark is taken off first, because the
+    /// last marks are on these rows and on any a laying out took from them.
+    fn mark(&self, laid: &mut LaidOut) {
+        let marks = (self.held, self.found.clone());
+        if laid.marks.as_ref() == Some(&marks) {
+            return;
         }
-        // What was laid out before, stale or at another width, is where
-        // each thing said that has not moved finds its rows.
-        let before = self.laid.borrow_mut().take();
-        let rows = self.lay_out(width, before.as_ref().map_or(&[], |laid| &laid.rows));
-        *self.laid.borrow_mut() = Some(LaidOut {
-            at,
-            rows: rows.clone(),
-            fresh: true,
-        });
-        rows
+        // Copied only where somebody still has the rows these replace.
+        let rows = std::sync::Arc::make_mut(&mut laid.rows);
+        for row in rows.iter_mut() {
+            row.held = None;
+            row.found = None;
+        }
+        self.held.mark(rows);
+        if let Some((at, found)) = marks.1.as_ref()
+            && let Some(row) = rows.get_mut(*at)
+        {
+            row.found = Some(found.clone());
+        }
+        laid.marks = Some(marks);
     }
 
     /// Every row of the conversation, at a width, taking from `before` the
@@ -1018,10 +1046,5 @@ impl Chat {
             .get(at)
             .and_then(|said| said.run_opened)
             .unwrap_or(false)
-    }
-
-    /// Marks the rows the reader has hold of: see [`crate::page::Hold::mark`].
-    fn mark_held(&self, rows: &mut [Row]) {
-        self.held.mark(rows);
     }
 }
