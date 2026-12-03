@@ -171,7 +171,7 @@ type Marks = (
     Option<(usize, std::ops::Range<usize>)>,
 );
 
-/// Rows being laid out:the ones laid out before, which of the things
+/// Rows being laid out: the ones laid out before, which of the things
 /// said have been laid out this time, and the rows so far.
 struct Laying<'a> {
     /// The rows as they were last laid out.
@@ -356,8 +356,8 @@ impl Chat {
     /// nothing being laid out again at all.
     #[must_use]
     pub fn rows(&self, width: u16) -> std::sync::Arc<Vec<Row>> {
-        // Against more than the width: see `laid_against`. Taken out while
-        // it is laid out again, as `lay_out` may ask for it.
+        // Against more than the width: see `laid_against`. Taken out and
+        // put back, because laying out again reads the rows it replaces.
         let at = laid_against(width);
         let kept = self.laid.borrow_mut().take();
         let mut laid = match kept {

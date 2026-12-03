@@ -751,11 +751,12 @@ pub struct Chat {
     /// markdown, working out what folds. For a long morning that is tens of
     /// milliseconds, and it is asked for several times over for a single
     /// keypress: once by the keys, again to put the caret, again to draw.
-    /// Handing back a copy of what was worked out is a twentieth of the
-    /// cost of working it out again.
+    /// So what was worked out is handed out as it is kept, shared rather
+    /// than copied -- see [`Chat::rows`].
     ///
-    /// What a reader has hold of is deliberately not in here. It is marked
-    /// on to the rows *after* they come out of this, so dragging a
+    /// What a reader has hold of, and what a search found, are not what
+    /// these are kept by. They are marked on to the kept rows and marked
+    /// again only when they move (`LaidOut::marks`), so dragging a
     /// selection across a morning's conversation does not lay it out again
     /// on every report the terminal sends.
     ///
@@ -2593,12 +2594,7 @@ mod tests {
     }
 
     /// Rows asked for again with nothing changed are the rows that are
-    /// kept, not a copy of them.
-    ///
-    /// They are asked for twice a frame, at twelve frames a second while
-    /// the agent works, and copying every row out each time and throwing
-    /// the copy away was a third of the loop's thread on a long
-    /// conversation in `obg`.
+    /// kept, not a copy of them -- why, is [`Chat::rows`].
     ///
     /// Broken deliberately by handing out `Arc::new((*laid.rows).clone())`
     /// in `rows`.
@@ -4928,8 +4924,8 @@ mod remembering {
     /// The rows of a conversation are worked out from every word ever said
     /// in it, at the width of the moment, and that is tens of milliseconds
     /// for a long morning -- paid several times over for one keypress, by
-    /// the keys, by the caret and by the drawing. So they are kept, and a
-    /// copy is handed out: a twentieth of the cost.
+    /// the keys, by the caret and by the drawing. So they are kept, and
+    /// handed out as they are kept.
     ///
     /// Which buys a way to be wrong that Obelus did not have before. Rows
     /// kept past the moment they stopped being true are a screen that has
@@ -4939,7 +4935,7 @@ mod remembering {
     /// one has to show on the page.
     ///
     /// What a reader has hold of is not among them on purpose: it is
-    /// marked on to the rows after they come out of what is kept, so that
+    /// marked on to the kept rows, and again only when it moves, so that
     /// dragging across a morning does not lay it out again for every
     /// report the terminal sends. The last case checks that too -- from
     /// the other side, that holding still reaches the page.
