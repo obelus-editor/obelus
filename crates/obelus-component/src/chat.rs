@@ -751,11 +751,12 @@ pub struct Chat {
     /// markdown, working out what folds. For a long morning that is tens of
     /// milliseconds, and it is asked for several times over for a single
     /// keypress: once by the keys, again to put the caret, again to draw.
-    /// Handing back a copy of what was worked out is a twentieth of the
-    /// cost of working it out again.
+    /// So what was worked out is handed out as it is kept, shared rather
+    /// than copied -- see [`Chat::rows`].
     ///
-    /// What a reader has hold of is deliberately not in here. It is marked
-    /// on to the rows *after* they come out of this, so dragging a
+    /// What a reader has hold of, and what a search found, are not what
+    /// these are kept by. They are marked on to the kept rows and marked
+    /// again only when they move (`LaidOut::marks`), so dragging a
     /// selection across a morning's conversation does not lay it out again
     /// on every report the terminal sends.
     ///
@@ -2592,6 +2593,100 @@ mod tests {
         );
     }
 
+    /// Rows asked for again with nothing changed are the rows that are
+    /// kept, not a copy of them -- why, is [`Chat::rows`].
+    ///
+    /// Broken deliberately by handing out `Arc::new((*laid.rows).clone())`
+    /// in `rows`.
+    #[test]
+    fn the_rows_asked_for_again_are_not_a_copy() {
+        let mut chat = Chat::new();
+        chat.chunk(Speaker::Agent, "a word about it");
+        chat.chunk(Speaker::Reader, "and one back");
+        let first = chat.rows(ROOM.reading);
+        let again = chat.rows(ROOM.reading);
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "the same rows were copied out again"
+        );
+    }
+
+    /// What the reader had hold of and what a search found go from the rows
+    /// when they go -- the marks live on the kept rows now, and a laying out
+    /// takes rows from them marks and all.
+    ///
+    /// Broken deliberately by not taking every mark off in `Chat::mark`, or
+    /// by marking only where nothing was marked before, either of which
+    /// fails at the drag coming back; and by setting `marks` to
+    /// what the rows were last marked with when they are laid out again,
+    /// which fails at the new words under a hold.
+    #[test]
+    fn a_mark_that_has_gone_is_not_on_the_rows() {
+        let mut chat = Chat::new();
+        chat.chunk(Speaker::Agent, "the first thing it said");
+        chat.chunk(Speaker::Reader, "and what I said back to it");
+        let held = |chat: &Chat| {
+            chat.rows(ROOM.reading)
+                .iter()
+                .filter(|row| row.held.is_some())
+                .count()
+        };
+
+        chat.hold_from(Spot {
+            of: (0, Source::Text),
+            at: 4,
+        });
+        chat.hold_to(Spot {
+            of: (1, Source::Text),
+            at: 8,
+        });
+        let across = held(&chat);
+        assert!(across > 1, "the drag held {across} rows");
+        chat.hold_to(Spot {
+            of: (0, Source::Text),
+            at: 8,
+        });
+        assert_eq!(
+            held(&chat),
+            1,
+            "the drag came back and the rows stayed held"
+        );
+        chat.let_go();
+        assert_eq!(held(&chat), 0, "let go of and still held");
+
+        // The second thing said is laid out again under a hold that has
+        // not moved, and its new rows have never been marked.
+        chat.hold_from(Spot {
+            of: (0, Source::Text),
+            at: 4,
+        });
+        chat.hold_to(Spot {
+            of: (1, Source::Text),
+            at: 8,
+        });
+        assert_eq!(held(&chat), across, "the same drag held something else");
+        chat.chunk(Speaker::Reader, ", and more");
+        assert_eq!(held(&chat), across, "new words let go of what was held");
+        chat.let_go();
+        chat.chunk(Speaker::Reader, ", and more");
+        assert_eq!(held(&chat), 0, "new words brought back what was let go of");
+
+        chat.find(Some((0, 4..9)));
+        let found = |chat: &Chat| {
+            chat.rows(ROOM.reading)
+                .iter()
+                .filter(|row| row.found.is_some())
+                .count()
+        };
+        assert_eq!(found(&chat), 1, "the search found nothing on the rows");
+        chat.find(None);
+        assert_eq!(
+            found(&chat),
+            0,
+            "the search stopped and the rows still say it found"
+        );
+    }
+
     /// A call's row says what its work says once the call has returned,
     /// however the call ended -- and nothing while the call is under way.
     ///
@@ -2720,11 +2815,14 @@ mod tests {
             .expect("the first thing said laid out")
             .rows
             .start;
-        chat.laid
-            .borrow_mut()
-            .as_mut()
-            .expect("the rows laid out")
-            .rows[start]
+        std::sync::Arc::make_mut(
+            &mut chat
+                .laid
+                .borrow_mut()
+                .as_mut()
+                .expect("the rows laid out")
+                .rows,
+        )[start]
             .spans = vec![Span::new(words.to_string(), Ink::Plain)];
     }
 
@@ -3092,10 +3190,7 @@ mod tests {
             if !carried.is_empty() {
                 chat.fold(Folds::Said(0));
             }
-            chat.rows(ROOM.reading)
-                .into_iter()
-                .map(|row| row.text())
-                .collect()
+            chat.rows(ROOM.reading).iter().map(Row::text).collect()
         };
 
         let alone = opening(&[]);
@@ -4309,7 +4404,7 @@ mod tests {
             rows.iter().any(|row| row.depth > 0),
             "the run did not open: {rows:?}"
         );
-        for row in &rows {
+        for row in rows.iter() {
             let room = usize::from(ROOM.reading.saturating_sub(u16::from(row.depth) * DEEPER));
             assert!(
                 obelus_text::text_width(&row.text()) <= room,
@@ -4829,8 +4924,8 @@ mod remembering {
     /// The rows of a conversation are worked out from every word ever said
     /// in it, at the width of the moment, and that is tens of milliseconds
     /// for a long morning -- paid several times over for one keypress, by
-    /// the keys, by the caret and by the drawing. So they are kept, and a
-    /// copy is handed out: a twentieth of the cost.
+    /// the keys, by the caret and by the drawing. So they are kept, and
+    /// handed out as they are kept.
     ///
     /// Which buys a way to be wrong that Obelus did not have before. Rows
     /// kept past the moment they stopped being true are a screen that has
@@ -4840,7 +4935,7 @@ mod remembering {
     /// one has to show on the page.
     ///
     /// What a reader has hold of is not among them on purpose: it is
-    /// marked on to the rows after they come out of what is kept, so that
+    /// marked on to the kept rows, and again only when it moves, so that
     /// dragging across a morning does not lay it out again for every
     /// report the terminal sends. The last case checks that too -- from
     /// the other side, that holding still reaches the page.
