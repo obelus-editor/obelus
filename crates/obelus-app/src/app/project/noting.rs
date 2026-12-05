@@ -140,7 +140,7 @@ impl App {
     /// not run over a network then, and a note that reaches no file until the
     /// reader walks out of it is not something a reader should have to have
     /// a local terminal for.
-    fn the_notes_will_settle(&mut self) {
+    pub(in crate::app) fn the_notes_will_settle(&mut self) {
         self.notes.notes_pause =
             self.come_back_in(Self::SETTLES_AFTER, crate::event::Event::NotesSettled);
     }

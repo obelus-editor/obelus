@@ -91,6 +91,26 @@ impl App {
     fn pointer_in_notes(&mut self, kind: crate::event::Pointer, x: u16, y: u16) {
         use crate::event::Pointer;
 
+        self.press_in_the_notes(kind, x, y);
+        // A press can walk out of a note, and walking out puts what was in
+        // it on the page and not on the disk -- or takes the note away, if
+        // it says nothing. The same pause a key that walked out arms, for
+        // the same reason: a change that reached the page and no disk is
+        // one crash from never having happened, and the pause that typing
+        // armed may have come and gone with nothing to write.
+        if kind == Pointer::Pressed
+            && self
+                .notes()
+                .is_some_and(|notes| notes.writing().is_some() || notes.waiting())
+        {
+            self.the_notes_will_settle();
+        }
+    }
+
+    /// What a press, a drag or a move did to the notes, before the pause.
+    fn press_in_the_notes(&mut self, kind: crate::event::Pointer, x: u16, y: u16) {
+        use crate::event::Pointer;
+
         let area = self.editor_area;
         // The mark and the box first, which are the two things a row of the
         // list draws that the reader can *do* something to: the box says

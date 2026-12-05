@@ -580,6 +580,56 @@ fn a_press_from_an_empty_note_lands_on_the_note_pressed() {
     );
 }
 
+/// A note emptied and left with a press is taken off the disk as well as
+/// the page.
+///
+/// The pause typing armed has already come by the time of the press, and
+/// found a box with nothing in it to write. So it is the press that has to
+/// arm another, the way a key that walked out does.
+///
+/// Deliberate break: take the pause out of `pointer_in_notes`, and nothing
+/// comes back -- the note stays in the file, for every other window and
+/// every agent, until the next key.
+#[test]
+fn a_note_emptied_and_left_with_a_press_goes_from_the_file() {
+    const SHORT: &str = r#"
+[[todo]]
+said = "x"
+done = false
+
+[[todo]]
+said = "settings live in a directory now"
+done = false
+"#;
+    let scratch = tree("press-out-of-empty", SHORT);
+    let mut app = open(&scratch, 76, 18);
+    let file = obelus_todo::path(scratch.path()).expect("a tree that is there");
+
+    press(&mut app, KeyCode::Delete);
+    // The pause the key armed, coming back to a box that says nothing.
+    app.handle(Event::NotesSettled);
+    // Only now listening, so that the pause above is not the one heard.
+    let (sender, events) = obelus_app::event::channel();
+    app.events_for_test(sender);
+
+    let (y, x) = support::place_of(&mut app, "settings live");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x,
+        y,
+    });
+    assert!(
+        support::waited_for(&events, |event| matches!(event, Event::NotesSettled)),
+        "nothing came back to write the notes down"
+    );
+    app.handle(Event::NotesSettled);
+    let written = std::fs::read_to_string(&file).expect("the notes");
+    assert!(
+        !written.contains("said = \"x\""),
+        "the emptied note is still in the file:\n{written}"
+    );
+}
+
 /// A press on a note that sits under another lands on the letter it was
 /// on, not as many cells right of it as the note is indented.
 ///
