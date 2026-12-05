@@ -1172,14 +1172,11 @@ impl TodoView {
     /// Into whichever note the row is, and not only the one the caret is
     /// already in -- the rows are all words the reader can see, and a press
     /// on one that did nothing was a press on a page that had stopped
-    /// answering. A drag stays in the note it started in, because a
+    /// answering. A drag stays in the note the caret is in, because a
     /// selection is a run of one box's text and the next note is another
     /// box. A row that is not words -- the blank, the place -- is nowhere
     /// to stand.
-    ///
-    /// `clicks` is how many presses this one is of: the second holds the
-    /// word, the third the line, the way they do in the file.
-    pub fn place_at(&mut self, row: usize, cell: u16, extend: bool, clicks: u8) {
+    pub fn place_at(&mut self, row: usize, cell: u16, extend: bool) {
         let Some(on) = self.rows.get(row).filter(|on| on.words()) else {
             return;
         };
@@ -1189,6 +1186,11 @@ impl TodoView {
             .iter()
             .filter(|before| before.note == note && before.words())
             .count();
+        // The width the row was laid out at, which is the one the press was
+        // measured against. Asked after walking out, it can be another: a
+        // note that goes may have been the deepest, or taken its children
+        // up a level with it, and the whole page is wrapped wider.
+        let width = self.caret_width();
         if self.writing.as_ref().map(|(at, _)| *at) != Some(note) {
             if extend {
                 return;
@@ -1205,17 +1207,32 @@ impl TodoView {
             };
             self.enter_note(now, false);
         }
-        let width = self.caret_width();
         if let Some((_, composer)) = self.writing.as_mut() {
             composer.place_at_cell(u16::try_from(line).unwrap_or(u16::MAX), cell, width, extend);
-            match clicks {
-                2 => composer.hold_word(width),
-                3 => composer.hold_line(width),
-                _ => {}
-            }
         }
         // The box changed where the caret is and the rows do not know it
         // yet: what is held is drawn from them.
+        self.rebuild();
+        self.follow_caret();
+    }
+
+    /// Holds the word the caret is in, on a second press, or its line, on a
+    /// third -- the way they do in the file.
+    ///
+    /// At the caret and not at the cell pressed: the first press of the
+    /// gesture put the caret on that cell, and may have moved the rows
+    /// since, by walking out of a note that said nothing. Placed again, the
+    /// same cell was a row the reader never pressed.
+    pub fn hold(&mut self, clicks: u8) {
+        let width = self.caret_width();
+        let Some((_, composer)) = self.writing.as_mut() else {
+            return;
+        };
+        match clicks {
+            2 => composer.hold_word(width),
+            3 => composer.hold_line(width),
+            _ => return,
+        }
         self.rebuild();
         self.follow_caret();
     }

@@ -580,6 +580,85 @@ fn a_press_from_an_empty_note_lands_on_the_note_pressed() {
     );
 }
 
+/// The same press, where the note that goes was the deepest thing on the
+/// page: everything is wrapped wider once it has, and the press was
+/// measured against the rows as they were drawn.
+///
+/// Deliberate break: ask the width after walking out of the note rather
+/// than before, and the caret lands on the end of the word rather than its
+/// start -- a letter on for every row above it.
+#[test]
+fn a_press_that_widens_the_page_lands_where_it_pointed() {
+    const WIDENS: &str = r#"
+[[todo]]
+said = "x"
+done = false
+depth = 0
+
+[[todo]]
+said = "the only note a level down"
+done = false
+depth = 1
+
+[[todo]]
+said = "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a whiskey"
+done = false
+depth = 0
+"#;
+    // Words of a letter each, so that every row the page gains two cells on
+    // takes one more of them, and the rows above the last are all moved on.
+    let scratch = tree("press-widens", WIDENS);
+    let mut app = open(&scratch, 76, 18);
+    // Empty, so that walking out of it takes it away and the note under it
+    // comes up a level -- leaving nothing a level down.
+    press(&mut app, KeyCode::Delete);
+    let (y, x) = support::place_of(&mut app, "whiskey");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x,
+        y,
+    });
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 7).as_deref(),
+        Some("whiskey"),
+        "the press was placed against the page as it was wrapped afterwards"
+    );
+}
+
+/// Two presses on the word after walking out of an empty note hold the
+/// word pressed.
+///
+/// The first press takes the empty note away and the rows under it move
+/// up; the second is on the same cell, which is now another row.
+///
+/// Deliberate breaks: place the caret again on the second press rather
+/// than holding where the first put it, and nothing is held -- the cell is
+/// the blank under the note by then. Or count a press only where it lands
+/// on words, which that one does not, and the second press is a first one
+/// on nothing.
+#[test]
+fn a_double_press_from_an_empty_note_holds_the_word_pressed() {
+    let scratch = tree("double-from-empty", THREE);
+    let mut app = open(&scratch, 76, 18);
+    press(&mut app, KeyCode::Enter);
+    let (y, x) = support::place_of(&mut app, "changes the colours");
+    for _ in 0..2 {
+        app.handle(Event::Pointer {
+            kind: obelus_app::event::Pointer::Pressed,
+            x: x + 13,
+            y,
+        });
+    }
+    assert_eq!(
+        app.notes()
+            .and_then(obelus_component::todo::TodoView::writing)
+            .and_then(obelus_component::composer::Composer::selected)
+            .as_deref(),
+        Some("colours"),
+        "the second press held another row"
+    );
+}
+
 /// A note emptied and left with a press is taken off the disk as well as
 /// the page.
 ///

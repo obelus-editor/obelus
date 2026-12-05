@@ -120,23 +120,31 @@ impl App {
         if kind == Pointer::Pressed && self.press_in_a_note(x, y) {
             return;
         }
-        let Some((row, cell)) = self
+        let at = self
             .notes()
-            .and_then(|notes| obelus_ui::todo::place_at(area, notes, x, y))
-        else {
-            return;
-        };
+            .and_then(|notes| obelus_ui::todo::place_at(area, notes, x, y));
         let clicks = match kind {
-            Pointer::Pressed => self.clicks_at(x, y),
+            // Counted where the press landed on words, and where it is the
+            // next press of one that did: the first press of a gesture can
+            // walk out of a note that said nothing, the rows move up, and the
+            // same cell is a blank by the second. A press that is neither
+            // is on nothing, and counting it would make the next one on the
+            // same cell a second press of a gesture that never began.
+            Pointer::Pressed if at.is_some() || self.pressed_again_at(x, y).is_some() => {
+                self.clicks_at(x, y)
+            }
             _ => 0,
         };
         let Some(notes) = self.notes_mut() else {
             return;
         };
-        match kind {
-            Pointer::Moved | Pointer::Released => {}
-            Pointer::Dragged => notes.place_at(row, cell, true, 0),
-            Pointer::Pressed => notes.place_at(row, cell, false, clicks),
+        match (kind, at) {
+            (Pointer::Dragged, Some((row, cell))) => notes.place_at(row, cell, true),
+            (Pointer::Pressed, Some((row, cell))) if clicks == 1 => {
+                notes.place_at(row, cell, false);
+            }
+            (Pointer::Pressed, _) if clicks > 1 => notes.hold(clicks),
+            _ => {}
         }
     }
 
@@ -1326,22 +1334,27 @@ impl App {
     /// Three is as far as it goes: a fourth press is a first press, which
     /// is what selecting a line and then clicking in it has to be.
     fn clicks_at(&mut self, x: u16, y: u16) -> u8 {
+        let count = self.pressed_again_at(x, y).unwrap_or(1);
+        self.pointing.clicked = Some((x, y, std::time::Instant::now(), count));
+        count
+    }
+
+    /// Which press of a gesture one here would be, if it is not the first
+    /// -- asked without counting it.
+    fn pressed_again_at(&self, x: u16, y: u16) -> Option<u8> {
         /// Long enough for a deliberate double click and short enough that
         /// two separate clicks are not taken for one. The figure every
         /// desktop uses.
         const GAP: std::time::Duration = std::time::Duration::from_millis(400);
 
-        let now = std::time::Instant::now();
-        let count = match self.pointing.clicked {
+        match self.pointing.clicked {
             Some((was_x, was_y, when, count))
-                if (was_x, was_y) == (x, y) && now.duration_since(when) < GAP && count < 3 =>
+                if (was_x, was_y) == (x, y) && when.elapsed() < GAP && count < 3 =>
             {
-                count + 1
+                Some(count + 1)
             }
-            _ => 1,
-        };
-        self.pointing.clicked = Some((x, y, now, count));
-        count
+            _ => None,
+        }
     }
 }
 
