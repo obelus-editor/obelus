@@ -659,6 +659,85 @@ fn a_double_press_from_an_empty_note_holds_the_word_pressed() {
     );
 }
 
+/// A press on a note whose first line is scrolled off the top leaves the
+/// page where it was.
+///
+/// Going into a note puts the focus on its first line, and the window goes
+/// wherever the focus is -- so the page jumped up to a line the reader had
+/// scrolled away from, under a pointer that had pressed a line they could
+/// see.
+///
+/// Deliberate break: leave `follow_caret` out of `TodoView::place_at`, and
+/// the page scrolls back to the note's first line.
+#[test]
+fn a_press_on_a_note_scrolled_half_away_leaves_the_page_still() {
+    // Longer than the page, or there is nowhere for it to scroll to.
+    let more: String = (0..12)
+        .map(|n| format!("[[todo]]\nsaid = \"after {n}\"\ndone = false\n\n"))
+        .collect();
+    let scratch = tree("press-scrolled", &format!("{THREE}\n{more}"));
+    let mut app = open(&scratch, 76, 18);
+    support::render(&mut app, 76, 18);
+    let top = |app: &App| app.notes().expect("the notes").window().top();
+    // The first note, the blank and the second note's first line, off the
+    // top.
+    app.handle(Event::Scroll { rows: 3, at: None });
+    support::render(&mut app, 76, 18);
+    assert_eq!(
+        top(&app),
+        3,
+        "the notes did not scroll where this test thinks"
+    );
+
+    let (y, x) = support::place_of(&mut app, "changes the colours");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x: x + 12,
+        y,
+    });
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 7).as_deref(),
+        Some("colours"),
+        "the press did not put the caret where it landed"
+    );
+    assert_eq!(top(&app), 3, "the page moved under the press");
+}
+
+/// What a drag holds in a note is marked as it is held, not on the next
+/// key.
+///
+/// The marks are drawn from the rows, and the rows are laid out from the
+/// box: a drag that moved only the box held words nobody could see were
+/// held.
+///
+/// Deliberate break: leave `rebuild` out of `TodoView::place_at`, and the
+/// word is held and drawn as though it were not.
+#[test]
+fn what_a_drag_holds_in_a_note_is_marked_at_once() {
+    use obelus_theme::builtin::DARK;
+
+    let scratch = tree("drag-marked", THREE);
+    let mut app = open(&scratch, 76, 18);
+    let (y, x) = support::place_of(&mut app, "wire the counts");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x,
+        y,
+    });
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Dragged,
+        x: x + 4,
+        y,
+    });
+
+    let dump = support::render(&mut app, 76, 18);
+    let held = format!("bg={}", support::spelled(DARK.selection_background));
+    assert!(
+        support::legend_for(&dump, 'w').ends_with(&held),
+        "what the drag held is not marked:\n{dump}"
+    );
+}
+
 /// A note emptied and left with a press is taken off the disk as well as
 /// the page.
 ///
