@@ -944,8 +944,13 @@ impl TodoView {
         self.writing.as_ref().map(|(_, composer)| composer)
     }
 
-    /// The same, to change: what a pointer landing in the box moves.
-    pub fn writing_mut(&mut self) -> Option<&mut Composer> {
+    /// The same, to change: for what an input method spells into it.
+    ///
+    /// Not for anything outside this module, because the rows are laid out
+    /// from the box and a change made behind them is drawn as though it had
+    /// not been -- which is what a pointer's drag was, when it came this
+    /// way. Whoever changes the box lays the rows out again.
+    fn writing_mut(&mut self) -> Option<&mut Composer> {
         self.writing.as_mut().map(|(_, composer)| composer)
     }
 
@@ -1164,6 +1169,77 @@ impl TodoView {
     /// has said nothing about where in them to stand.
     pub fn stand_on(&mut self, note: usize) {
         self.enter_note(note, false);
+    }
+
+    /// Puts the caret on a row of the list, `cell` cells into the words
+    /// drawn there: a press, or a drag, on a note's words.
+    ///
+    /// Into whichever note the row is, and not only the one the caret is
+    /// already in -- the rows are all words the reader can see, and a press
+    /// on one that did nothing was a press on a page that had stopped
+    /// answering. A drag stays in the note the caret is in, because a
+    /// selection is a run of one box's text and the next note is another
+    /// box. A row that is not words -- the blank, the place -- is nowhere
+    /// to stand.
+    pub fn place_at(&mut self, row: usize, cell: u16, extend: bool) {
+        let Some(on) = self.rows.get(row).filter(|on| on.words()) else {
+            return;
+        };
+        let note = on.note;
+        // Which line of the note the row is: its rows before this one.
+        let line = self.rows[..row]
+            .iter()
+            .filter(|before| before.note == note && before.words())
+            .count();
+        // The width the row was laid out at, which is the one the press was
+        // measured against. Asked after walking out, it can be another: a
+        // note that goes may have been the deepest, or taken its children
+        // up a level with it, and the whole page is wrapped wider.
+        let width = self.caret_width();
+        if self.writing.as_ref().map(|(at, _)| *at) != Some(note) {
+            if extend {
+                return;
+            }
+            // By name: leaving a note that says nothing takes it away, and
+            // every note below it moves up one. By position, a press on the
+            // note under a blank one landed on the note under *that*.
+            let Some(id) = self.todo.notes.get(note).map(|note| note.id.clone()) else {
+                return;
+            };
+            self.keep();
+            let Some(now) = self.todo.notes.iter().position(|note| note.id == id) else {
+                return;
+            };
+            self.enter_note(now, false);
+        }
+        if let Some((_, composer)) = self.writing.as_mut() {
+            composer.place_at_cell(u16::try_from(line).unwrap_or(u16::MAX), cell, width, extend);
+        }
+        // The box changed where the caret is and the rows do not know it
+        // yet: what is held is drawn from them.
+        self.rebuild();
+        self.follow_caret();
+    }
+
+    /// Holds the word the caret is in, on a second press, or its line, on a
+    /// third -- the way they do in the file.
+    ///
+    /// At the caret and not at the cell pressed: the first press of the
+    /// gesture put the caret on that cell, and may have moved the rows
+    /// since, by walking out of a note that said nothing. Placed again, the
+    /// same cell was a row the reader never pressed.
+    pub fn hold(&mut self, clicks: u8) {
+        let width = self.caret_width();
+        let Some((_, composer)) = self.writing.as_mut() else {
+            return;
+        };
+        match clicks {
+            2 => composer.hold_word(width),
+            3 => composer.hold_line(width),
+            _ => return,
+        }
+        self.rebuild();
+        self.follow_caret();
     }
 
     /// Puts the caret in one of the notes, `character` characters into its
