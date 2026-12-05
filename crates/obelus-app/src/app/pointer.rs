@@ -83,9 +83,10 @@ impl App {
         true
     }
 
-    /// What the pointer did to the box a note is written in.
+    /// What the pointer did to the notes: to the words of whichever one it
+    /// landed on, which is the one the caret goes into.
     ///
-    /// Where the box is on screen is the view's to say, so it says it --
+    /// Where the words are on screen is the view's to say, so it says it --
     /// the same function that puts the caret there, read backwards.
     fn pointer_in_notes(&mut self, kind: crate::event::Pointer, x: u16, y: u16) {
         use crate::event::Pointer;
@@ -99,7 +100,7 @@ impl App {
         if kind == Pointer::Pressed && self.press_in_a_note(x, y) {
             return;
         }
-        let Some(at) = self
+        let Some((row, cell)) = self
             .notes()
             .and_then(|notes| obelus_ui::todo::place_at(area, notes, x, y))
         else {
@@ -112,21 +113,10 @@ impl App {
         let Some(notes) = self.notes_mut() else {
             return;
         };
-        let width = notes.caret_width();
-        let Some(composer) = notes.writing_mut() else {
-            return;
-        };
         match kind {
             Pointer::Moved | Pointer::Released => {}
-            Pointer::Dragged => composer.place_at_cell(at.0, at.1, width, true),
-            Pointer::Pressed => {
-                composer.place_at_cell(at.0, at.1, width, false);
-                match clicks {
-                    2 => composer.hold_word(width),
-                    3 => composer.hold_line(width),
-                    _ => {}
-                }
-            }
+            Pointer::Dragged => notes.place_at(row, cell, true, 0),
+            Pointer::Pressed => notes.place_at(row, cell, false, clicks),
         }
     }
 

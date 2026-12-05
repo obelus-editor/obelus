@@ -519,6 +519,90 @@ fn the_blank_between_two_notes_is_nowhere_to_stand() {
     assert_eq!(was, now, "a press on the blank moved the caret");
 }
 
+/// A press on the words of a note the caret is not in goes there, onto the
+/// letter it landed on -- and on the line it landed on, in a note of
+/// several.
+///
+/// Deliberate break: let `TodoView::place_at` return when the row is not
+/// the note being written, which is what the pointer did before, and the
+/// caret stays at the start of the first note.
+#[test]
+fn a_press_on_another_note_puts_the_caret_there() {
+    let scratch = tree("press-elsewhere", THREE);
+    let mut app = open(&scratch, 76, 18);
+    let press_on = |app: &mut App, words: &str, into: u16| {
+        let (y, x) = support::place_of(app, words);
+        app.handle(Event::Pointer {
+            kind: obelus_app::event::Pointer::Pressed,
+            x: x + into,
+            y,
+        });
+    };
+
+    press_on(&mut app, "settings live", 9);
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 4).as_deref(),
+        Some("live"),
+        "a press on the last note did not put the caret where it landed"
+    );
+    // The third line of the second note, which is two rows below its first.
+    press_on(&mut app, "changes the colours", 12);
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 7).as_deref(),
+        Some("colours"),
+        "a press on a later line of a note put the caret on another"
+    );
+}
+
+/// The same press, from a note that says nothing: leaving it takes it
+/// away, and every note under it moves up one.
+///
+/// Deliberate break: enter the note by the position the press found rather
+/// than by its name, and the caret lands in the note under the one pressed
+/// on.
+#[test]
+fn a_press_from_an_empty_note_lands_on_the_note_pressed() {
+    let scratch = tree("press-from-empty", THREE);
+    let mut app = open(&scratch, 76, 18);
+    // A note started after the first, which goes again when the caret
+    // leaves it because nothing was written in it.
+    press(&mut app, KeyCode::Enter);
+    let (y, x) = support::place_of(&mut app, "changes the colours");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x: x + 12,
+        y,
+    });
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 7).as_deref(),
+        Some("colours"),
+        "the press landed in another note once the empty one had gone"
+    );
+}
+
+/// A press on a note that sits under another lands on the letter it was
+/// on, not as many cells right of it as the note is indented.
+///
+/// Deliberate break: measure the cell from the edge of the words without
+/// the note's indent, which is what this did, and the caret sits on `e
+/// th` -- two cells on, for a note two levels down.
+#[test]
+fn a_press_on_an_indented_note_lands_where_it_points() {
+    let scratch = tree("press-indented", NESTED);
+    let mut app = open(&scratch, 76, 18);
+    let (y, x) = support::place_of(&mut app, "and cache the walk");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x: x + 4,
+        y,
+    });
+    assert_eq!(
+        support::under_the_caret(&mut app, 76, 18, 5).as_deref(),
+        Some("cache"),
+        "the press landed beside where it pointed"
+    );
+}
+
 /// What the reader has hold of is marked, and `ctrl+c` takes a copy of it.
 ///
 /// Both in one test because they are one thing: a selection nobody can see

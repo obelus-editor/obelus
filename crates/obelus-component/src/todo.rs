@@ -1166,6 +1166,60 @@ impl TodoView {
         self.enter_note(note, false);
     }
 
+    /// Puts the caret on a row of the list, `cell` cells into the words
+    /// drawn there: a press, or a drag, on a note's words.
+    ///
+    /// Into whichever note the row is, and not only the one the caret is
+    /// already in -- the rows are all words the reader can see, and a press
+    /// on one that did nothing was a press on a page that had stopped
+    /// answering. A drag stays in the note it started in, because a
+    /// selection is a run of one box's text and the next note is another
+    /// box. A row that is not words -- the blank, the place -- is nowhere
+    /// to stand.
+    ///
+    /// `clicks` is how many presses this one is of: the second holds the
+    /// word, the third the line, the way they do in the file.
+    pub fn place_at(&mut self, row: usize, cell: u16, extend: bool, clicks: u8) {
+        let Some(on) = self.rows.get(row).filter(|on| on.words()) else {
+            return;
+        };
+        let note = on.note;
+        // Which line of the note the row is: its rows before this one.
+        let line = self.rows[..row]
+            .iter()
+            .filter(|before| before.note == note && before.words())
+            .count();
+        if self.writing.as_ref().map(|(at, _)| *at) != Some(note) {
+            if extend {
+                return;
+            }
+            // By name: leaving a note that says nothing takes it away, and
+            // every note below it moves up one. By position, a press on the
+            // note under a blank one landed on the note under *that*.
+            let Some(id) = self.todo.notes.get(note).map(|note| note.id.clone()) else {
+                return;
+            };
+            self.keep();
+            let Some(now) = self.todo.notes.iter().position(|note| note.id == id) else {
+                return;
+            };
+            self.enter_note(now, false);
+        }
+        let width = self.caret_width();
+        if let Some((_, composer)) = self.writing.as_mut() {
+            composer.place_at_cell(u16::try_from(line).unwrap_or(u16::MAX), cell, width, extend);
+            match clicks {
+                2 => composer.hold_word(width),
+                3 => composer.hold_line(width),
+                _ => {}
+            }
+        }
+        // The box changed where the caret is and the rows do not know it
+        // yet: what is held is drawn from them.
+        self.rebuild();
+        self.follow_caret();
+    }
+
     /// Puts the caret in one of the notes, `character` characters into its
     /// words: a search of the notes, chosen.
     ///
