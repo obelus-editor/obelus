@@ -944,8 +944,13 @@ impl TodoView {
         self.writing.as_ref().map(|(_, composer)| composer)
     }
 
-    /// The same, to change: what a pointer landing in the box moves.
-    pub fn writing_mut(&mut self) -> Option<&mut Composer> {
+    /// The same, to change: for what an input method spells into it.
+    ///
+    /// Not for anything outside this module, because the rows are laid out
+    /// from the box and a change made behind them is drawn as though it had
+    /// not been -- which is what a pointer's drag was, when it came this
+    /// way. Whoever changes the box lays the rows out again.
+    fn writing_mut(&mut self) -> Option<&mut Composer> {
         self.writing.as_mut().map(|(_, composer)| composer)
     }
 

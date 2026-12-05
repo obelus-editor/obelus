@@ -659,6 +659,65 @@ fn a_double_press_from_an_empty_note_holds_the_word_pressed() {
     );
 }
 
+/// Two presses on a word of a note the caret is not in hold that word: the
+/// first goes there, onto the letter, and the second holds what it is on.
+///
+/// Deliberate break: let the first press go into the note and leave the
+/// caret at its start, and the second holds the note's first word instead.
+#[test]
+fn a_double_press_on_another_note_holds_the_word_pressed() {
+    let scratch = tree("double-elsewhere", THREE);
+    let mut app = open(&scratch, 76, 18);
+    let (y, x) = support::place_of(&mut app, "settings live");
+    for _ in 0..2 {
+        app.handle(Event::Pointer {
+            kind: obelus_app::event::Pointer::Pressed,
+            // Inside the word rather than on its first letter.
+            x: x + 11,
+            y,
+        });
+    }
+    assert_eq!(
+        app.notes()
+            .and_then(obelus_component::todo::TodoView::writing)
+            .and_then(obelus_component::composer::Composer::selected)
+            .as_deref(),
+        Some("live"),
+        "two presses on another note held something else"
+    );
+}
+
+/// A drag that reaches another note stays in the one it began in: what it
+/// holds is a run of one box's text, and the next note is another box.
+///
+/// Deliberate break: let a drag go into the note it reaches, the way a
+/// press does, and the caret leaves the note the drag began in.
+#[test]
+fn a_drag_onto_another_note_stays_in_its_own() {
+    let scratch = tree("drag-elsewhere", THREE);
+    let mut app = open(&scratch, 76, 18);
+    let (y, x) = support::place_of(&mut app, "wire the counts");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x,
+        y,
+    });
+    let (below, across) = support::place_of(&mut app, "settings live");
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Dragged,
+        x: across + 4,
+        y: below,
+    });
+    assert_eq!(
+        app.notes()
+            .and_then(obelus_component::todo::TodoView::writing)
+            .map(obelus_component::composer::Composer::text)
+            .as_deref(),
+        Some("wire the counts tree up to the search"),
+        "the drag took the caret into the note it reached"
+    );
+}
+
 /// A press on a note whose first line is scrolled off the top leaves the
 /// page where it was.
 ///
@@ -793,7 +852,7 @@ done = false
 ///
 /// Deliberate break: measure the cell from the edge of the words without
 /// the note's indent, which is what this did, and the caret sits on `e
-/// th` -- two cells on, for a note two levels down.
+/// the` -- four cells on, two for each level down.
 #[test]
 fn a_press_on_an_indented_note_lands_where_it_points() {
     let scratch = tree("press-indented", NESTED);
