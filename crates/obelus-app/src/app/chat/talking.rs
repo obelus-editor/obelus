@@ -4049,12 +4049,35 @@ impl App {
     /// everything it printed.
     pub(in crate::app) fn show_what_is_running(&mut self) {
         let runs = &mut self.agent.runs;
-        let mut said: Vec<(String, obelus_component::chat::Doing)> = Vec::new();
-        for document in self.documents.iter().flatten() {
-            let Some(talk) = Document::chat(document) else {
+        if runs.is_empty() {
+            return;
+        }
+        for document in self.documents.iter_mut().flatten() {
+            let Some(talk) = Document::chat_mut(document) else {
                 continue;
             };
+            // Skip scanning this conversation's transcript when no new items
+            // arrived and every command already linked to it is at the same
+            // output version and exit state.
+            if talk.shown_runs_at == Some(talk.chat.changes())
+                && talk
+                    .shown_runs
+                    .iter()
+                    .all(|(id, seen)| runs.state_of(id) == Some(*seen))
+            {
+                continue;
+            }
+            let mut said: std::collections::HashMap<String, obelus_component::chat::Doing> =
+                std::collections::HashMap::new();
+            let mut active = std::collections::HashSet::new();
             for id in talk.chat.commands() {
+                let Some(now) = runs.state_of(&id) else {
+                    continue;
+                };
+                active.insert(id.clone());
+                if talk.shown_runs.get(&id) == Some(&now) {
+                    continue;
+                }
                 let Some(command) = runs.said(&id).map(str::to_string) else {
                     continue;
                 };
@@ -4106,19 +4129,14 @@ impl App {
                     obelus_agent::running::Ended { code: Some(0), .. } => "completed".to_string(),
                     _ => "failed".to_string(),
                 });
-                said.push((id, obelus_component::chat::Doing { words, state }));
+                talk.shown_runs.insert(id.clone(), now);
+                said.insert(id, obelus_component::chat::Doing { words, state });
             }
-        }
-        if said.is_empty() {
-            return;
-        }
-        let said: std::collections::HashMap<String, obelus_component::chat::Doing> =
-            said.into_iter().collect();
-        for document in self.documents.iter_mut().flatten() {
-            let Some(talk) = Document::chat_mut(document) else {
-                continue;
-            };
-            talk.chat.running(&|id| said.get(id).cloned());
+            talk.shown_runs.retain(|id, _| active.contains(id));
+            if !said.is_empty() {
+                talk.chat.running(&|id| said.get(id).cloned());
+            }
+            talk.shown_runs_at = Some(talk.chat.changes());
         }
     }
 

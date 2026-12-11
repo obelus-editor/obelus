@@ -393,6 +393,14 @@ pub struct Conversation {
     /// when the turn ends: a reader who presses escape and types before the
     /// stop has landed has words waiting too, and they asked for a stop.
     pub stopped_to_say: bool,
+    /// The last `(output_version, ended)` shown in this conversation for each
+    /// command run, so frames where nothing printed skip cloning command
+    /// output and scanning the transcript.
+    pub shown_runs: std::collections::HashMap<String, (u64, Option<obelus_agent::running::Ended>)>,
+    /// `chat.changes()` when `shown_runs` was last reconciled against the
+    /// transcript, so newly arrived tool calls are picked up immediately while
+    /// idle spinner frames skip scanning `chat.commands()`.
+    pub shown_runs_at: Option<u64>,
 }
 
 impl Conversation {

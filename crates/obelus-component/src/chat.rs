@@ -1250,13 +1250,13 @@ impl Chat {
     /// the page is what they said, so rewriting their own half of it under
     /// them would be Obelus editing the page rather than adding to it.
     pub fn sent(&mut self) {
-        if !self.said.iter().any(|said| said.unsent) {
+        let Some(first) = self.said.iter().position(|said| said.unsent) else {
             return;
-        }
+        };
         // The dim ink is laid out from this, so the rows it made are no
         // longer the rows it would make.
-        self.forget_the_layout();
-        for said in &mut self.said {
+        self.forget_from(first);
+        for said in &mut self.said[first..] {
             said.unsent = false;
         }
     }
@@ -1270,7 +1270,7 @@ impl Chat {
         if !self.said.get(at).is_some_and(|said| said.unsent) {
             return None;
         }
-        self.forget_the_layout();
+        self.forget_from(at);
         Some(self.said.remove(at).parts)
     }
 
@@ -1297,10 +1297,8 @@ impl Chat {
     /// And lets go of whatever the transcript held: a hold is a place in
     /// what was said, and with these out of it the place names other words.
     pub fn take_back_waiting(&mut self) -> Option<Vec<crate::composer::Part>> {
-        if !self.said.iter().any(|said| said.unsent) {
-            return None;
-        }
-        self.forget_the_layout();
+        let first = self.said.iter().position(|said| said.unsent)?;
+        self.forget_from(first);
         let (waiting, kept): (Vec<Said>, Vec<Said>) = std::mem::take(&mut self.said)
             .into_iter()
             .partition(|said| said.unsent);
@@ -1330,7 +1328,6 @@ impl Chat {
     /// of what is already there is the agent's copy of it and not a second
     /// thing they said.
     pub fn heard(&mut self, text: &str) {
-        self.forget_the_layout();
         let echoed = self.said[..self.before_the_waiting()]
             .last()
             .is_some_and(|last| last.speaker == Speaker::Reader && last.text.contains(text));
@@ -1366,7 +1363,7 @@ impl Chat {
     /// Replaced and not merged, because that is what the protocol says an
     /// update is: the whole list with every entry's status, every time.
     pub fn planning(&mut self, steps: Vec<obelus_agent::acp::Step>) {
-        self.forget_the_layout();
+        self.forget_from(self.said.len());
         self.plan = steps;
     }
 
@@ -1375,7 +1372,7 @@ impl Chat {
     /// An agent that sends a plan for one turn and none for the next would
     /// otherwise have the first one shown against the second's work.
     pub fn plan_forgotten(&mut self) {
-        self.forget_the_layout();
+        self.forget_from(self.said.len());
         self.plan.clear();
         self.plan_open = false;
     }
@@ -1402,7 +1399,7 @@ impl Chat {
         // report that it stayed blank is a report with no evidence in it,
         // and the log is where Obelus keeps what a reader cannot show.
         tracing::info!(was = ?self.doing, now = ?what, "what is happening now");
-        self.forget_the_layout();
+        self.forget_from(self.said.len());
         self.doing = what.map(str::to_string);
     }
 
@@ -1425,7 +1422,7 @@ impl Chat {
                 // there is to lay out drops them; this one appends to a
                 // string in place, which is exactly the change that is
                 // easy to make without noticing it is one.
-                self.forget_the_layout();
+                self.forget_from(end - 1);
             }
             _ => self.arrive(Said::plainly(speaker, text, None)),
         }
@@ -1498,15 +1495,15 @@ impl Chat {
     /// does not keep the boundary between turns: a call from a turn that
     /// ended properly is not in one of these states to begin with.
     pub fn stop_the_calls(&mut self) {
-        let mut any = false;
-        for said in &mut self.said {
+        let mut first = None;
+        for (index, said) in self.said.iter_mut().enumerate() {
             if matches!(said.state.as_deref(), Some("pending" | "in_progress")) {
                 said.state = Some("cancelled".to_string());
-                any = true;
+                first.get_or_insert(index);
             }
         }
-        if any {
-            self.forget_the_layout();
+        if let Some(at) = first {
+            self.forget_from(at);
         }
     }
 
@@ -1521,8 +1518,8 @@ impl Chat {
         // Only where something moved, for the reason [`Chat::doing`] gives:
         // this is asked on every frame and a command that has printed
         // nothing since the last one has nothing to lay out again.
-        let mut moved = false;
-        for said in &mut self.said {
+        let mut first = None;
+        for (index, said) in self.said.iter_mut().enumerate() {
             let Some(id) = said.ran.as_deref() else {
                 continue;
             };
@@ -1534,7 +1531,7 @@ impl Chat {
             // it says.
             if said.words.len() != 1 || said.words[0] != words {
                 said.words = vec![words];
-                moved = true;
+                first.get_or_insert(index);
             }
             // And how it is going, which is the call's state rather than a
             // second mark: a call running a command that failed is a call
@@ -1543,11 +1540,11 @@ impl Chat {
                 && said.state.as_deref() != Some(state.as_str())
             {
                 said.state = Some(state);
-                moved = true;
+                first.get_or_insert(index);
             }
         }
-        if moved {
-            self.forget_the_layout();
+        if let Some(at) = first {
+            self.forget_from(at);
         }
     }
 
@@ -1558,14 +1555,13 @@ impl Chat {
     /// listening to the same session -- and a row invented to mark it done
     /// would be a row about something the reader never did.
     pub fn arrived(&mut self, id: &str) {
-        self.forget_the_layout();
-        if let Some(said) = self
+        if let Some(at) = self
             .said
-            .iter_mut()
-            .rev()
-            .find(|said| said.speaker == Speaker::Away && said.tag.as_deref() == Some(id))
+            .iter()
+            .rposition(|said| said.speaker == Speaker::Away && said.tag.as_deref() == Some(id))
         {
-            said.state = Some("completed".to_string());
+            self.forget_from(at);
+            self.said[at].state = Some("completed".to_string());
         }
     }
 
@@ -1580,16 +1576,15 @@ impl Chat {
     pub fn tool(&mut self, call: &obelus_agent::acp::Call, status: &str) {
         let existing = self
             .said
-            .iter_mut()
-            .rev()
-            .find(|said| said.tag.as_deref() == Some(call.id.as_str()));
+            .iter()
+            .rposition(|said| said.tag.as_deref() == Some(call.id.as_str()));
         // A call that returned while what it started goes on has not
         // completed anything a reader would call done.
         let status = match (call.backgrounded, status) {
             (true, "completed") => obelus_agent::acp::BACKGROUNDED,
             _ => status,
         };
-        let Some(said) = existing else {
+        let Some(at) = existing else {
             self.arrive(Said {
                 parts: Vec::new(),
                 speaker: Speaker::Tool,
@@ -1609,6 +1604,7 @@ impl Chat {
             });
             return;
         };
+        let said = &mut self.said[at];
         // A later update carries only what changed, so what arrives empty
         // means "the one you already have" -- for the title, the kind, the
         // places it named, the change it is making and where it has got to.
@@ -1646,7 +1642,7 @@ impl Chat {
             }
         }
         if moved {
-            self.forget_the_layout();
+            self.forget_from(at);
         }
     }
 
@@ -1668,38 +1664,35 @@ impl Chat {
     /// Forgets the rows only where one changed: news of the work arrives
     /// with every beat of its progress, and almost none of it moves the row.
     pub fn background_says(&mut self, id: &str, state: &str) {
-        let Some(said) = self.call_mut(id) else {
+        let Some(at) = self
+            .said
+            .iter()
+            .rposition(|said| said.speaker == Speaker::Tool && said.tag.as_deref() == Some(id))
+        else {
             return;
         };
+        let said = &mut self.said[at];
         let under_way = matches!(said.state.as_deref(), Some("pending" | "in_progress"));
         if under_way || said.state.as_deref() == Some(state) {
             return;
         }
         said.state = Some(state.to_string());
-        self.forget_the_layout();
+        self.forget_from(at);
     }
 
     /// Every row still saying its work goes on, ended as stopped: nothing is
     /// left that could say otherwise.
     pub fn background_ended_everywhere(&mut self) {
-        let mut changed = false;
-        for said in &mut self.said {
+        let mut first = None;
+        for (index, said) in self.said.iter_mut().enumerate() {
             if said.state.as_deref() == Some(obelus_agent::acp::BACKGROUNDED) {
                 said.state = Some("cancelled".to_string());
-                changed = true;
+                first.get_or_insert(index);
             }
         }
-        if changed {
-            self.forget_the_layout();
+        if let Some(at) = first {
+            self.forget_from(at);
         }
-    }
-
-    /// The row of one call, by its id.
-    fn call_mut(&mut self, id: &str) -> Option<&mut Said> {
-        self.said
-            .iter_mut()
-            .rev()
-            .find(|said| said.speaker == Speaker::Tool && said.tag.as_deref() == Some(id))
     }
 
     /// The plan the call with this id puts to the reader, if it is one: a
@@ -1760,21 +1753,26 @@ impl Chat {
 
     /// Opens what is closed and closes what is open.
     pub fn fold(&mut self, what: Folds) {
-        self.forget_the_layout();
         let open = self.is_open_now(what);
         match what {
-            Folds::Plan => self.plan_open = !open,
+            Folds::Plan => {
+                self.forget_from(self.said.len());
+                self.plan_open = !open;
+            }
             Folds::Said(at) => {
+                self.forget_from(at);
                 if let Some(said) = self.said.get_mut(at) {
                     said.opened = Some(!open);
                 }
             }
             Folds::Run(at) => {
+                self.forget_from(at);
                 if let Some(said) = self.said.get_mut(at) {
                     said.run_opened = Some(!open);
                 }
             }
             Folds::Details { said, at, .. } => {
+                self.forget_from(said);
                 if let Some(said) = self.said.get_mut(said) {
                     match said.details_turned.iter().position(|turned| *turned == at) {
                         Some(was) => {
@@ -1839,6 +1837,13 @@ impl Chat {
     /// stopped saying what happened, which is why the test that walks
     /// every one of them is where the promise really lives.
     fn forget_the_layout(&mut self) {
+        self.forget_from(0);
+    }
+
+    /// Marks the kept layout stale from `from` onward (`self.said.len()` when
+    /// only the trailing `doing`/`plan` rows changed), so rows before `from`
+    /// can be kept in place without being cloned or re-compared.
+    fn forget_from(&mut self, from: usize) {
         self.changes += 1;
         let Some(mut laid) = self.laid.get_mut().take() else {
             return;
@@ -1847,6 +1852,7 @@ impl Chat {
             self.remember_where_the_cursor_waits(&laid.rows);
             laid.fresh = false;
         }
+        laid.dirty_from = laid.dirty_from.min(from);
         *self.laid.get_mut() = Some(laid);
     }
 
@@ -2030,7 +2036,7 @@ impl Chat {
     /// voice what is waiting is in: a second thing typed into a running turn
     /// waits behind the first.
     fn push(&mut self, speaker: Speaker, text: &str, tag: Option<String>) {
-        self.forget_the_layout();
+        self.forget_from(self.said.len());
         self.said.push(Said::plainly(speaker, text, tag));
     }
 
@@ -2059,8 +2065,8 @@ impl Chat {
     /// Everything kept as a place in what was said is moved with what it
     /// was on, because the place of everything waiting has just moved one.
     fn arrive(&mut self, said: Said) {
-        self.forget_the_layout();
         let at = self.before_the_waiting();
+        self.forget_from(at);
         if let Some((from, to)) = self.held.ends_mut() {
             for spot in [from, to] {
                 if spot.of.0 >= at {
@@ -3019,6 +3025,161 @@ mod tests {
         agrees(&mut chat, ROOM.reading, "words taken back");
 
         agrees(&mut chat, ROOM.reading / 2, "a narrower width");
+    }
+
+    /// Incremental prefix-preserving layout produces the exact same rows as
+    /// laying out afresh across every kind of mutation without forcing a full
+    /// `forget_the_layout()` in between.
+    ///
+    /// Broken deliberately by not backing `start_said` up past preceding tool
+    /// calls in `Chat::rows`: adding a third call of the same kind failed to
+    /// fold the preceding two into a run.
+    #[test]
+    fn incremental_layout_matches_afresh_across_every_mutation() {
+        let mut chat = Chat::new();
+        let afresh = |chat: &Chat, width: u16| {
+            let pieces = chat.pieces.take();
+            let laid = chat.laid.take();
+            let rows = chat.rows(width);
+            *chat.pieces.borrow_mut() = pieces;
+            *chat.laid.borrow_mut() = laid;
+            rows
+        };
+        let agrees = |chat: &mut Chat, width: u16, step: &str| {
+            let kept = chat.rows(width);
+            let fresh = afresh(chat, width);
+            let words = |rows: &[Row]| rows.iter().map(Row::text).collect::<Vec<_>>();
+            assert_eq!(words(&kept), words(&fresh), "after {step}");
+            assert_eq!(
+                format!("{kept:?}"),
+                format!("{fresh:?}"),
+                "after {step}, beyond the words"
+            );
+        };
+
+        chat.asked(&[Part::Words("first question".to_string())]);
+        agrees(&mut chat, ROOM.reading, "first question");
+
+        chat.chunk(Speaker::Thought, "Thinking about ");
+        agrees(&mut chat, ROOM.reading, "thought start");
+        chat.chunk(Speaker::Thought, "the layout cache.");
+        agrees(&mut chat, ROOM.reading, "thought chunk");
+
+        chat.doing(Some("Thinking\u{2026}"));
+        agrees(&mut chat, ROOM.reading, "doing on");
+        chat.doing(Some("Starting\u{2026}"));
+        agrees(&mut chat, ROOM.reading, "doing changed");
+
+        // Two tool calls of the same kind (not yet a folded run), then a third
+        // that crosses `LEAST_TO_FOLD` and folds all three into a run.
+        chat.tool(&saying("c1", "Read one", &[]), "completed");
+        agrees(&mut chat, ROOM.reading, "first tool");
+        chat.tool(&saying("c2", "Read two", &[]), "completed");
+        agrees(&mut chat, ROOM.reading, "second tool");
+        chat.tool(&saying("c3", "Read three", &[]), "in_progress");
+        agrees(&mut chat, ROOM.reading, "third tool folds run");
+
+        // Update the third tool and toggle the run open and closed.
+        chat.tool(&saying("c3", "Read three", &["done"]), "completed");
+        agrees(&mut chat, ROOM.reading, "third tool completed");
+        let run_at = chat
+            .said
+            .iter()
+            .position(|said| said.tag.as_deref() == Some("c1"))
+            .expect("c1");
+        chat.fold(Folds::Run(run_at));
+        agrees(&mut chat, ROOM.reading, "run opened");
+        chat.fold(Folds::Run(run_at));
+        agrees(&mut chat, ROOM.reading, "run closed");
+
+        // Trailing plan toggled open/closed while preceded by a folded tool
+        // run.
+        chat.planning(vec![obelus_agent::acp::Step {
+            said: "Check incremental layout".to_string(),
+            state: "in_progress".to_string(),
+            priority: String::new(),
+        }]);
+        agrees(&mut chat, ROOM.reading, "plan added");
+        chat.fold(Folds::Plan);
+        agrees(&mut chat, ROOM.reading, "plan opened");
+        chat.plan_forgotten();
+        agrees(&mut chat, ROOM.reading, "plan forgotten");
+
+        // Queued unsent message while agent streams before it, then sent and
+        // taken back.
+        chat.will_say(&[Part::Words("queued follow-up".to_string())]);
+        agrees(&mut chat, ROOM.reading, "queued message");
+        chat.chunk(Speaker::Agent, "Streaming answer before queued");
+        agrees(&mut chat, ROOM.reading, "stream before queued");
+        chat.chunk(Speaker::Agent, " with more words.");
+        agrees(&mut chat, ROOM.reading, "stream chunk before queued");
+        chat.doing(None);
+        agrees(&mut chat, ROOM.reading, "doing cleared");
+        chat.sent();
+        agrees(&mut chat, ROOM.reading, "queued sent");
+
+        // Another queued message taken back.
+        chat.will_say(&[Part::Words("take me back".to_string())]);
+        agrees(&mut chat, ROOM.reading, "second queued");
+        let waiting_at = chat.said.len() - 1;
+        let _ = chat.take_back(waiting_at);
+        agrees(&mut chat, ROOM.reading, "taken back");
+
+        // Selection hold and search match while tail updates.
+        chat.find(Some((0, 0..5)));
+        agrees(&mut chat, ROOM.reading, "found mark");
+        chat.chunk(Speaker::Agent, " More text.");
+        agrees(&mut chat, ROOM.reading, "chunk while found active");
+        chat.find(None);
+        agrees(&mut chat, ROOM.reading, "found cleared");
+
+        // Narrower width forces full reflow cleanly.
+        agrees(&mut chat, 30, "narrower width");
+    }
+
+    /// Tail-only updates (`doing` changes and streaming chunks on the last
+    /// item) mutate `laid.rows` in place and keep the existing prefix buffer
+    /// without cloning historical rows.
+    ///
+    /// Broken deliberately by always rebuilding into a fresh `Vec::new()` in
+    /// `Chat::rows`: `as_ptr()` moved to a new allocation on `doing` and
+    /// streaming `chunk` updates.
+    #[test]
+    fn tail_updates_keep_prefix_rows_in_place() {
+        let mut chat = Chat::new();
+        for turn in 0..40 {
+            chat.asked(&[Part::Words(format!("Question {turn}"))]);
+            chat.chunk(
+                Speaker::Agent,
+                &format!("Answer {turn} with enough text to occupy multiple rows in the list."),
+            );
+        }
+        chat.chunk(Speaker::Thought, "Thinking step ");
+        chat.doing(Some("Thinking\u{2026}"));
+
+        // First layout establishes the backing buffer; drop the `Arc` before
+        // updating so `strong_count == 1` just like between rendered frames.
+        let initial = chat.rows(80);
+        let backing_ptr = initial.as_ptr();
+        drop(initial);
+
+        // Changing `doing` keeps the same length and mutates in place.
+        chat.doing(Some("Starting\u{2026}"));
+        let after_doing = chat.rows(80);
+        assert!(
+            std::ptr::eq(backing_ptr, after_doing.as_ptr()),
+            "changing `doing` reallocated `laid.rows` instead of updating in place"
+        );
+        drop(after_doing);
+
+        // Appending a few characters to the last streaming item without
+        // growing its row count also mutates in place without copying history.
+        chat.chunk(Speaker::Thought, "1");
+        let after_chunk = chat.rows(80);
+        assert!(
+            std::ptr::eq(backing_ptr, after_chunk.as_ptr()),
+            "streaming a chunk reallocated `laid.rows` instead of updating in place"
+        );
     }
 
     /// A closed call shows its title, and no more of it than it is allowed.
