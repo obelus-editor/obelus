@@ -519,9 +519,9 @@ impl App {
             }
             Some(Layer::Settings) if self.turning_a_number() => return,
             Some(Layer::Settings) => {
-                let offering = self.agent_offering();
+                let offerings = self.agent_offerings();
                 if let Some(settings) = self.settings.as_mut() {
-                    let (text, what) = settings.cut_query(offering.as_ref());
+                    let (text, what) = settings.cut_query(&offerings);
                     self.cut_away(&text, what);
                 }
                 return;
@@ -734,9 +734,7 @@ impl App {
     #[must_use]
     pub(in crate::app) fn agent_takes_pictures(&self) -> bool {
         match self
-            .agent
-            .talker
-            .as_ref()
+            .talker_for_current()
             .and_then(obelus_agent::acp::Talk::carries)
         {
             // It has said, so the answer is what it said.
@@ -1173,9 +1171,9 @@ impl App {
                 return;
             }
             WritingInto::Settings => {
-                let offering = self.agent_offering();
+                let offerings = self.agent_offerings();
                 if let Some(settings) = self.settings.as_mut() {
-                    settings.put_in_query(what, offering.as_ref());
+                    settings.put_in_query(what, &offerings);
                 }
                 return;
             }

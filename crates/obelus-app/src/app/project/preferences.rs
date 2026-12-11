@@ -249,7 +249,7 @@ impl App {
         self.forget_the_themes_on_disk();
         // And what the active agent offers, asked of it now: the page draws
         // what was last heard until the answer arrives.
-        self.ask_what_the_agent_offers();
+        self.ask_what_the_agents_offer();
         let mut settings = Settings::new();
         settings.hear_keymap(&self.keymap, &self.laid_out_keys(), self.lined_keys());
         self.settings = Some(settings);
@@ -304,7 +304,7 @@ impl App {
         self.settle_the_bot_page();
         let listed = self.listed_agents();
         let themes = self.themes_on_the_page();
-        let offering = self.agent_offering();
+        let offerings = self.agent_offerings();
         let room = self.settings_room(self.editor_area);
         let Some(settings) = self.settings.as_mut() else {
             return false;
@@ -313,7 +313,7 @@ impl App {
             agents: &listed,
             themes: &themes,
         };
-        settings.scroll(rows, cards, offering.as_ref(), room);
+        settings.scroll(rows, cards, &offerings, room);
         true
     }
 
@@ -334,10 +334,10 @@ impl App {
         // A delete pressed once on a theme only counts towards the next
         // press if nothing else was pressed between.
         let taking = self.themes.taking.take();
-        // And what the active agent offers, for the same reason again: the
-        // page lists its settings and knows nothing about where they came
+        // And what each active agent offers, for the same reason again: the
+        // page lists their settings and knows nothing about where they came
         // from.
-        let offering = self.agent_offering();
+        let offerings = self.agent_offerings();
         let room = self.settings_room(self.editor_area);
         let Some(settings) = self.settings.as_mut() else {
             return false;
@@ -349,7 +349,7 @@ impl App {
                 agents: &listed,
                 themes: &themes,
             },
-            offering.as_ref(),
+            &offerings,
             room,
         ) {
             SettingsOutcome::Consumed => true,
@@ -407,43 +407,36 @@ impl App {
                 self.activate_agent(&id);
                 true
             }
-            SettingsOutcome::Deactivate => {
-                self.deactivate_agent();
+            SettingsOutcome::Deactivate(id) => {
+                self.deactivate_agent(&id);
                 true
             }
-            SettingsOutcome::ChooseForAgent(setting) => {
-                self.open_agent_default(&setting);
+            SettingsOutcome::ChooseForAgent { agent, setting } => {
+                self.open_agent_default(&agent, &setting);
                 true
             }
-            SettingsOutcome::UnsetForAgent(setting) => {
-                self.set_agent_default(&setting, None);
+            SettingsOutcome::UnsetForAgent { agent, setting } => {
+                self.change_agent_default(&agent, &setting, None);
                 true
             }
             SettingsOutcome::Bot(reaching) => {
                 self.reach(reaching);
                 true
             }
-            // Each about the agent that is active now, the moment the key
-            // is pressed -- and the questions carry it from here.
-            SettingsOutcome::EditVariable(name) => {
-                if let Some(agent) = self.config().agent.clone() {
-                    self.name_a_variable(&agent, &name);
-                }
+            // Each about the agent whose group the focused row sits under.
+            SettingsOutcome::EditVariable { agent, name } => {
+                self.name_a_variable(&agent, &name);
                 true
             }
-            SettingsOutcome::AddVariable => {
-                if let Some(agent) = self.config().agent.clone() {
-                    self.ask_on_the_status_row(Prompt::new(PromptKind::VariableName {
-                        agent,
-                        again: false,
-                    }));
-                }
+            SettingsOutcome::AddVariable(agent) => {
+                self.ask_on_the_status_row(Prompt::new(PromptKind::VariableName {
+                    agent,
+                    again: false,
+                }));
                 true
             }
-            SettingsOutcome::RemoveVariable(name) => {
-                if let Some(agent) = self.config().agent.clone() {
-                    self.set_agent_variable(&agent, &name, None);
-                }
+            SettingsOutcome::RemoveVariable { agent, name } => {
+                self.set_agent_variable(&agent, &name, None);
                 true
             }
             SettingsOutcome::Ignored => false,
@@ -715,13 +708,15 @@ impl App {
     /// With what the agent offers, and with Obelus's own row in front of
     /// it: the third answer these have and Obelus's own settings do not,
     /// which is to say nothing and let the agent open where it opens.
-    pub(in crate::app) fn open_agent_default(&mut self, setting: &str) {
-        let Some(offering) = self.agent_offering() else {
+    pub(in crate::app) fn open_agent_default(&mut self, agent: &str, setting: &str) {
+        let Some(offering) = self
+            .agent_offerings()
+            .into_iter()
+            .find(|offering| offering.id == agent)
+        else {
             return;
         };
-        let Some(agent) = self.config().agent.clone() else {
-            return;
-        };
+        let agent = agent.to_string();
         let Some(offer) = offering.offers.iter().find(|offer| offer.id == setting) else {
             return;
         };
@@ -786,8 +781,7 @@ impl App {
         self.show_list(picker);
     }
 
-    /// Says what one of the active agent's settings is to start on, or
-    /// stops saying.
+    /// Says what one of an agent's settings is to start on, or stops saying.
     ///
     /// Written to the reader's own file and nowhere else: what an agent may
     /// do without being asked is not a thing a downloaded project gets to
@@ -797,18 +791,6 @@ impl App {
     /// next one, which is what the heading over them says -- and a change
     /// here reaching into a conversation already under way would be Obelus
     /// answering a question the reader asked about another one.
-    pub(in crate::app) fn set_agent_default(&mut self, setting: &str, value: Option<&str>) {
-        let Some(agent) = self.config().agent.clone() else {
-            return;
-        };
-        self.change_agent_default(&agent, setting, value);
-    }
-
-    /// The same, for an agent named outright.
-    ///
-    /// Named because the choice may come back from a list opened before
-    /// the reader changed agents, and a value meant for one agent must not
-    /// land on another.
     pub(in crate::app) fn change_agent_default(
         &mut self,
         agent: &str,

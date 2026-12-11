@@ -106,7 +106,7 @@ fn to_the_row(app: &mut App, name: &str) {
     for _ in 0..10 {
         let settings = app.settings().expect("the settings");
         let at = settings
-            .rows(None)
+            .rows(&[])
             .get(settings.focus())
             .map(|row| row.label().to_string());
         if at.as_deref() == Some(name) {

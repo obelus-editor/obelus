@@ -394,7 +394,7 @@ fn every_setting_is_on_one_page_under_a_heading() {
     let rows = |app: &App| {
         app.settings()
             .expect("the settings")
-            .rows(app.agent_offering().as_ref())
+            .rows(&app.agent_offerings())
             .iter()
             .filter_map(|shown| Some(shown.setting()?.name().to_string()))
             .collect::<Vec<_>>()
@@ -414,7 +414,7 @@ fn every_setting_is_on_one_page_under_a_heading() {
     let opens: Vec<Option<&'static str>> = app
         .settings()
         .expect("the settings")
-        .rows(app.agent_offering().as_ref())
+        .rows(&app.agent_offerings())
         .iter()
         .map(|shown| match shown {
             Shown::Obelus { opens, .. } => opens.map(obelus_config::Group::label),
@@ -573,7 +573,7 @@ fn typing_narrows_the_settings() {
     assert_eq!(
         app.settings()
             .expect("the settings")
-            .rows(app.agent_offering().as_ref())
+            .rows(&app.agent_offerings())
             .len(),
         1,
         "the query narrowed nothing:\n{dump}"
@@ -636,7 +636,7 @@ fn typing_narrows_the_settings() {
     assert_eq!(
         app.settings()
             .expect("the settings")
-            .rows(app.agent_offering().as_ref())
+            .rows(&app.agent_offerings())
             .len(),
         1
     );
@@ -789,11 +789,8 @@ fn the_last_setting_can_be_walked_to_on_a_short_screen() {
     support::press(&mut app, KeyCode::Down);
     let dump = support::render(&mut app, 66, 7);
     let focused = app.settings().expect("the settings").focus();
-    let offering = app.agent_offering();
-    let rows = app
-        .settings()
-        .expect("the settings")
-        .rows(offering.as_ref());
+    let offerings = app.agent_offerings();
+    let rows = app.settings().expect("the settings").rows(&offerings);
     let name = rows[focused.min(rows.len() - 1)].label();
     assert!(
         support::text_block(&dump).contains(name),
@@ -857,7 +854,7 @@ fn a_tree_may_not_start_an_agent_or_move_a_key() {
     app.configure(obelus_config::Config::default(), Vec::new());
     app.working_directory_for_test(root.clone());
 
-    assert_eq!(app.config().agent, None, "a project started an agent");
+    assert!(app.config().agent.is_empty(), "a project started an agent");
     assert!(
         app.config().keys.is_empty(),
         "a project moved a key: {:?}",
@@ -1896,9 +1893,8 @@ fn the_first_agent_installed_is_the_one_in_use() {
         agents,
         failure: None,
     }));
-    assert_eq!(
-        app.config().agent,
-        None,
+    assert!(
+        app.config().agent.is_empty(),
         "one was active before any install"
     );
 
@@ -1908,7 +1904,10 @@ fn the_first_agent_installed_is_the_one_in_use() {
         id: "agent-0".to_string(),
         failure: Some("npm is not on the path".to_string()),
     }));
-    assert_eq!(app.config().agent, None, "a failed install was activated");
+    assert!(
+        app.config().agent.is_empty(),
+        "a failed install was activated"
+    );
 
     // Nor does one that says it worked and left no record behind. The
     // record is the proof, and this is the state a reader was stuck in
@@ -1918,36 +1917,33 @@ fn the_first_agent_installed_is_the_one_in_use() {
         id: "agent-0".to_string(),
         failure: None,
     }));
-    assert_eq!(
-        app.config().agent,
-        None,
+    assert!(
+        app.config().agent.is_empty(),
         "an agent with nothing installed under its name was activated"
     );
 
-    // The first one that works becomes the one in use, and the file says so
+    // The first one that works becomes active, and the file says so
     // -- a choice that is gone tomorrow was a preview rather than a choice.
     installed(&root, "agent-0", "1.0.0");
     app.handle(Event::Agent(obelus_agent::Event::Installed {
         id: "agent-0".to_string(),
         failure: None,
     }));
-    assert_eq!(app.config().agent.as_deref(), Some("agent-0"));
+    assert_eq!(app.config().agent, vec!["agent-0"]);
     assert_eq!(
-        obelus_config::from_toml(&std::fs::read_to_string(&file).expect("the file"))
-            .agent
-            .as_deref(),
-        Some("agent-0"),
+        obelus_config::from_toml(&std::fs::read_to_string(&file).expect("the file")).agent,
+        vec!["agent-0"],
     );
 
-    // And the next one does not take over.
+    // And the next one does not auto-activate once one is active.
     installed(&root, "agent-1", "1.0.0");
     app.handle(Event::Agent(obelus_agent::Event::Installed {
         id: "agent-1".to_string(),
         failure: None,
     }));
     assert_eq!(
-        app.config().agent.as_deref(),
-        Some("agent-0"),
+        app.config().agent,
+        vec!["agent-0"],
         "the second install took over"
     );
 }
@@ -1980,7 +1976,7 @@ fn an_agent_that_is_not_installed_is_not_in_use() {
     let mut app = open(&file);
     let root = file.with_file_name("agents");
     app.agents_root_for_test(root.clone());
-    assert_eq!(app.config().agent.as_deref(), Some("agent-0"));
+    assert_eq!(app.config().agent, vec!["agent-0"]);
 
     // And npm's project is all there, exactly as an interrupted install leaves
     // it -- a manifest, and the link to the program.
@@ -3311,7 +3307,7 @@ fn the_time_a_rest_takes_is_the_readers() {
     let settings = app.settings().expect("the view");
     assert_eq!(
         settings
-            .rows(None)
+            .rows(&[])
             .iter()
             .filter_map(|row| Some(row.setting()?.key))
             .collect::<Vec<_>>(),
@@ -3738,7 +3734,7 @@ fn a_variable_goes_to_the_agent_it_was_asked_for() {
     let file = settings_file(&scratch);
     std::fs::write(&file, "agent = \"another-agent\"\n").expect("the settings");
     app.config_file_for_test(file.clone());
-    assert_eq!(app.config().agent.as_deref(), Some("another-agent"));
+    assert_eq!(app.config().agent, vec!["another-agent"]);
 
     support::type_text(&mut app, "secret");
     support::press(&mut app, KeyCode::Enter);
@@ -4088,8 +4084,8 @@ fn the_projects_page_has_one_tab() {
     // installing an agent, choosing one and moving a key all write it.
     support::press(&mut app, KeyCode::Enter);
     assert_eq!(
-        app.config().agent.as_deref(),
-        Some("an-agent"),
+        app.config().agent,
+        vec!["an-agent"],
         "the project's page changed which agent Obelus talks to"
     );
 }
@@ -4357,6 +4353,120 @@ fn an_update_turns_its_mark() {
     assert!(
         during.contains("0.9.0 \u{2192} 1.0.0"),
         "the card forgot which two versions the update is between:\n{during}"
+    );
+}
+
+/// An installed agent with an available update can still be activated and
+/// deactivated with `Enter`, keeps its `● Active` mark beside `Update ▸`,
+/// and offers `Alt+u` to update on the foot.
+///
+/// Broken deliberately by sending `Status::Outdated` to `Install` on `Enter`
+/// and hiding `● Active` under `Status::Outdated`: pressing `Enter` did not
+/// activate `agent-0` and the card did not show `● Active`.
+#[test]
+fn an_outdated_agent_activates_on_enter_and_shows_update_hint() {
+    let _turn = crate::turn();
+    let scratch = temporary("outdated-activate");
+    let file = settings_file(&scratch);
+    let mut app = open(&file);
+    let root = file.with_file_name("agents");
+    app.agents_root_for_test(root.clone());
+    installed(&root, "agent-0", "0.9.0");
+    support::press(&mut app, KeyCode::BackTab);
+
+    app.handle(one_agent());
+    let before = support::render(&mut app, 88, 16);
+    assert!(
+        before.contains("Activate") && before.contains("Alt+u") && before.contains("Update"),
+        "the foot did not offer both Activate and Alt+u Update:\n{before}"
+    );
+
+    // Pressing Enter activates the installed version instead of updating it.
+    support::press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.config().agent,
+        vec!["agent-0"],
+        "enter on an outdated installed agent did not activate it"
+    );
+    assert!(
+        !app.is_waking(),
+        "enter started an update instead of activating the installed agent"
+    );
+    let active = support::render(&mut app, 88, 16);
+    assert!(
+        active.contains("\u{25cf} Active") && active.contains("Update \u{25b8}"),
+        "an active outdated card should show both Active and Update:\n{active}"
+    );
+    assert!(
+        active.contains("Deactivate"),
+        "the foot did not switch to Deactivate once active:\n{active}"
+    );
+
+    // Pressing Enter again deactivates it.
+    support::press(&mut app, KeyCode::Enter);
+    assert!(
+        app.config().agent.is_empty(),
+        "second enter did not deactivate the outdated agent"
+    );
+}
+
+/// Clicking `Update ▸` on an outdated agent card starts updating it, while
+/// clicking elsewhere on the card only focuses it (without starting an update).
+///
+/// Broken deliberately by always returning `update: false` in
+/// `SettingsView::agent_card_at`: clicking `Update ▸` did not start the update.
+#[test]
+fn clicking_update_on_an_outdated_agent_card_starts_updating() {
+    let _turn = crate::turn();
+    let scratch = temporary("outdated-click-update");
+    let file = settings_file(&scratch);
+    let mut app = open(&file);
+    let root = file.with_file_name("agents");
+    app.agents_root_for_test(root.clone());
+    installed(&root, "agent-0", "0.9.0");
+    support::press(&mut app, KeyCode::BackTab);
+
+    app.handle(one_agent());
+    // Activate it first so the card renders `● Active · Update ▸`, proving the
+    // hit test finds `Update ▸` even when `● Active` sits beside it.
+    support::press(&mut app, KeyCode::Enter);
+    assert_eq!(app.config().agent, vec!["agent-0"]);
+
+    let frame = support::render(&mut app, 88, 16);
+    let (card_y, update_x) = support::text_block(&frame)
+        .lines()
+        .find_map(|line| {
+            let (row, text) = line.split_once('|')?;
+            let byte = text.find("Update \u{25b8}")?;
+            Some((
+                row.trim().parse::<u16>().ok()?,
+                u16::try_from(obelus_text::text_width(&text[..byte])).ok()?,
+            ))
+        })
+        .unwrap_or_else(|| panic!("could not find `Update ▸` on the card:\n{frame}"));
+
+    // Clicking on the card's name (away from `Update ▸`) does not start an
+    // update.
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x: 4,
+        y: card_y,
+    });
+    assert!(
+        !app.is_waking(),
+        "clicking on the card title unexpectedly started an update"
+    );
+
+    // Clicking directly on `Update ▸` starts the update.
+    app.handle(Event::Pointer {
+        kind: obelus_app::event::Pointer::Pressed,
+        x: update_x,
+        y: card_y,
+    });
+    let after = support::render(&mut app, 88, 16);
+    assert!(
+        app.is_waking() && after.contains("Updating"),
+        "clicking `Update ▸` did not start updating the agent:\n{after}"
     );
 }
 
@@ -6178,7 +6288,7 @@ fn nothing_pasted_while_a_number_is_turned_goes_into_the_filter() {
         "the paste went into the filter"
     );
     assert_eq!(
-        settings.rows(None).len(),
+        settings.rows(&[]).len(),
         1,
         "the row being turned was filtered away"
     );

@@ -115,9 +115,9 @@ pub struct SettingsView<'a> {
     /// Every command and the key it is on, for the keys page -- under the
     /// layout they start from.
     keys: Vec<(KeyRow, Option<obelus_keymap::KeyChord>)>,
-    /// What the active agent offers to be set, and what the reader has
-    /// said about each. `None` where no agent is active.
-    offering: Option<Offering>,
+    /// What each active agent offers to be set, and what the reader has
+    /// said about each. Empty where no agent is active.
+    offerings: Vec<Offering>,
     /// The settings the project has set, and the file it set them in.
     ///
     /// Written the way the reader would write it -- `.obelus/config.toml`,
@@ -155,7 +155,7 @@ impl<'a> SettingsView<'a> {
             themes_failure: app.themes_failure(),
             images: app.images(),
             keys: app.settings()?.keys(),
-            offering: app.agent_offering(),
+            offerings: app.agent_offerings(),
             pinned: app.pinned().to_vec(),
             named: app.readers_named().to_vec(),
             // The file the project has, or the one it would get: the project's
@@ -212,7 +212,7 @@ impl SettingsView<'_> {
     /// the view already holds.
     #[must_use]
     pub fn keys(&self) -> Vec<Hint> {
-        keys(self.settings, self.offering.as_ref(), &self.themes)
+        keys(self.settings, &self.offerings, &self.agents, &self.themes)
     }
 }
 
@@ -225,13 +225,13 @@ impl SettingsView<'_> {
 /// filtered by it is said on the row it goes into, before anything has
 /// been typed there, and a row for it would be a key nobody presses.
 #[must_use]
-pub fn hints(settings: &Settings, offering: Option<&Offering>) -> Vec<Hint> {
+pub fn hints(settings: &Settings, offerings: &[Offering]) -> Vec<Hint> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let bare = |code| obelus_keymap::KeyChord::new(code, KeyModifiers::NONE);
     // Which row the reader is on, where that changes what a key does. The
     // agent's rows have a `delete` of their own and Obelus's do not.
     let focused = settings
-        .rows(offering)
+        .rows(offerings)
         .get(settings.focus())
         .copied()
         .filter(|shown| {
@@ -248,12 +248,12 @@ pub fn hints(settings: &Settings, offering: Option<&Offering>) -> Vec<Hint> {
     // over a row that copies a manifest is a key that says the wrong thing.
     let remote = settings
         .on_bot()
-        .then(|| settings.rows(offering).get(settings.focus()).copied())
+        .then(|| settings.rows(offerings).get(settings.focus()).copied())
         .flatten();
     // And on the agent's environment, the row the reader is on decides
     // both keys: enter on the last row adds rather than changes, and
     // delete takes a variable away.
-    let on_row = settings.rows(offering).get(settings.focus()).copied();
+    let on_row = settings.rows(offerings).get(settings.focus()).copied();
     let adding = matches!(on_row, Some(Shown::AddVariable { .. }));
     let removes = matches!(on_row, Some(Shown::Variable { .. }));
     let changes = match settings.on_keys() {
@@ -372,13 +372,14 @@ pub fn hints(settings: &Settings, offering: Option<&Offering>) -> Vec<Hint> {
             .about(enter_does)
             // Asked of whichever page is showing rather than of the
             // settings: the keys page has rows too, and enter does the same
-            // sort of thing to one of them. Not the themes', whose enter is
-            // the card's (`theme_hints`). And not where it changes the row
-            // it is on, which is what enter does in every list: said where
-            // it does something else -- pairs, copies, opens, adds -- or on
-            // the keys page, where a second enter makes the first news.
-            .only_where(!settings.on_themes() && (settings.on_keys() || !a_lists_own))
-            .when(settings.row_count(offering) > 0 && !pairing_waits && !nothing_to_change)
+            // sort of thing to one of them. Not the cards', whose enter is
+            // the card's (`agent_hints` / `theme_hints`). And not where it
+            // changes the row it is on, which is what enter does in every
+            // list: said where it does something else -- pairs, copies,
+            // opens, adds -- or on the keys page, where a second enter makes
+            // the first news.
+            .only_where(!settings.on_cards() && (settings.on_keys() || !a_lists_own))
+            .when(settings.row_count(offerings) > 0 && !pairing_waits && !nothing_to_change)
             // Said on the filter's row on the keys page, where a second
             // enter makes the first news; elsewhere enter is a list's own.
             .said(settings.on_keys()),
@@ -445,17 +446,79 @@ pub fn hints(settings: &Settings, offering: Option<&Offering>) -> Vec<Hint> {
     ]
 }
 
-/// Every key the page has here, with what the keys do to the theme the
-/// reader is on where that is the tab they are on.
+/// Every key the page has here, with what the keys do to the agent or theme
+/// the reader is on where that is the tab they are on.
 #[must_use]
-pub fn keys(settings: &Settings, offering: Option<&Offering>, themes: &[ThemeCard]) -> Vec<Hint> {
-    let mut keys = hints(settings, offering);
-    if settings.on_themes() {
+pub fn keys(
+    settings: &Settings,
+    offerings: &[Offering],
+    agents: &[Listed],
+    themes: &[ThemeCard],
+) -> Vec<Hint> {
+    let mut keys = hints(settings, offerings);
+    if settings.on_agents() {
+        let shown = settings.agents(agents);
+        let card = shown.get(settings.focus());
+        keys.splice(0..0, agent_hints(card));
+    } else if settings.on_themes() {
         let shown = settings.themes(themes);
         let card = shown.get(settings.focus());
         keys.splice(0..0, theme_hints(settings, card));
     }
     keys
+}
+
+/// What the keys do to the agent the reader is on: toggling activation (or
+/// installing one that is not here yet) on `enter`, and updating an outdated
+/// one on `alt+u`.
+fn agent_hints(card: Option<&Listed>) -> Vec<Hint> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use obelus_agent::Status;
+
+    let bare = |code| obelus_keymap::KeyChord::new(code, KeyModifiers::NONE);
+    let (enter, does, can_enter) = match card {
+        Some(listed) => match &listed.status {
+            Status::Missing | Status::Failed(_) => (
+                obelus_i18n::settings_page::install(),
+                obelus_i18n::settings_page::install_agent_about(),
+                true,
+            ),
+            Status::Installed | Status::Outdated { .. } if listed.active => (
+                obelus_i18n::settings_page::stop_agent(),
+                obelus_i18n::settings_page::stop_agent_about(),
+                true,
+            ),
+            Status::Installed | Status::Outdated { .. } => (
+                obelus_i18n::settings_page::use_agent(),
+                obelus_i18n::settings_page::use_agent_about(),
+                true,
+            ),
+            Status::Installing { .. } | Status::Unavailable(_) => (
+                obelus_i18n::settings_page::use_agent(),
+                obelus_i18n::settings_page::use_agent_about(),
+                false,
+            ),
+        },
+        None => (
+            obelus_i18n::settings_page::use_agent(),
+            obelus_i18n::settings_page::use_agent_about(),
+            false,
+        ),
+    };
+    let can_update = card.is_some_and(|listed| matches!(listed.status, Status::Outdated { .. }));
+    vec![
+        Hint::new(bare(KeyCode::Enter), enter)
+            .about(does)
+            .when(can_enter)
+            .said(true),
+        Hint::new(
+            obelus_keymap::KeyChord::new(KeyCode::Char('u'), KeyModifiers::ALT),
+            obelus_i18n::settings_page::update(),
+        )
+        .about(obelus_i18n::settings_page::update_agent_about())
+        .only_where(can_update)
+        .said(true),
+    ]
 }
 
 /// What the keys do to the theme the reader is on: the card's button, and
@@ -609,24 +672,65 @@ fn placed(region: Rect, rows: &[Row], window: &obelus_component::window::Window)
     placed
 }
 
+/// Where a press landed on the settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// On a row of the settings or chat tab; `switch` is true when the press
+    /// landed in the right-hand control column.
+    Row {
+        /// Index of the row.
+        at: usize,
+        /// Whether the press landed on the row's control column.
+        switch: bool,
+    },
+    /// On an agent card on the agents tab.
+    AgentCard {
+        /// Index of the card among the currently filtered agents.
+        at: usize,
+        /// Total number of currently filtered agents.
+        count: usize,
+        /// Whether the press landed directly on the card's `Update ▸` label.
+        update: bool,
+    },
+}
+
+/// One coloured segment of an agent card's right-hand corner state, with its
+/// horizontal placement on the card's title row.
+struct StateSpan {
+    /// Leftmost cell column where this segment is drawn.
+    x: u16,
+    /// Display width in terminal cells.
+    width: u16,
+    /// Text drawn for this segment.
+    words: String,
+    /// Foreground colour.
+    colour: ratatui::style::Color,
+    /// Whether this segment is the clickable `Update ▸` label.
+    is_update: bool,
+}
+
 impl SettingsView<'_> {
-    /// Which row of the page a point on screen is on, and whether it is on
-    /// that row's switch.
+    /// Which row or card of the page a point on screen is on.
     ///
     /// A method rather than a function beside the others, because how tall
-    /// a row is depends on the rows the *view* makes: a description is
+    /// a row or card is depends on the rows the *view* makes: a description is
     /// wrapped to the room there is, and the wrapping is this view's own
     /// arithmetic. Whoever wants to know where a press landed builds the
     /// view and asks it, the way the conversation is asked.
     ///
     /// `None` for a point outside the rows, on a group's heading, or past
-    /// the last of them. The switch is the right-hand column, which is
-    /// where a row draws what it is set to.
+    /// the last of them. For settings rows, `switch` is the right-hand column,
+    /// which is where a row draws what it is set to. For agent cards, `update`
+    /// is true when the point lands on the `Update ▸` label in the card's
+    /// top-right corner.
     #[must_use]
-    pub fn row_at(&self, area: Rect, x: u16, y: u16) -> Option<(usize, bool)> {
+    pub fn row_at(&self, area: Rect, x: u16, y: u16) -> Option<Hit> {
         let region = rows_region(area);
         if x < region.x || x >= region.right() {
             return None;
+        }
+        if self.settings.on_agents() {
+            return self.agent_card_at(region, x, y);
         }
         let rows = self.rows(region);
         let window = self.settings.window();
@@ -638,7 +742,48 @@ impl SettingsView<'_> {
             false => region.width,
         };
         let (aside, _) = control_column(region, self.settings.on_keys());
-        Some((found.at, x >= aside && x < region.x + room))
+        Some(Hit::Row {
+            at: found.at,
+            switch: x >= aside && x < region.x + room,
+        })
+    }
+
+    /// Which agent card `(x, y)` landed on, and whether it hit `Update ▸`.
+    fn agent_card_at(&self, region: Rect, x: u16, y: u16) -> Option<Hit> {
+        let listed = self.settings.agents(&self.agents);
+        if listed.is_empty() {
+            return None;
+        }
+        let card_area = Rect {
+            width: region.width.saturating_sub(crate::editor::SCROLLBAR_WIDTH),
+            ..region
+        };
+        if x < card_area.x || x >= card_area.right() {
+            return None;
+        }
+        let width = Settings::card_width(region.width);
+        let first = self.settings.top().min(listed.len().saturating_sub(1));
+        let mut card_y = card_area.y;
+        for (index, agent) in listed.iter().enumerate().skip(first) {
+            if card_y >= card_area.bottom() {
+                break;
+            }
+            let rows = self.settings.card_rows(agent, width);
+            let visible_end = card_y.saturating_add(rows).min(card_area.bottom());
+            if y >= card_y && y < visible_end {
+                let update = y == card_y
+                    && self.state_spans(card_area, agent).1.iter().any(|span| {
+                        span.is_update && x >= span.x && x < span.x.saturating_add(span.width)
+                    });
+                return Some(Hit::AgentCard {
+                    at: index,
+                    count: listed.len(),
+                    update,
+                });
+            }
+            card_y = card_y.saturating_add(rows + 1);
+        }
+        None
     }
 
     /// Where the caret is, while a number is being turned: after what its
@@ -823,7 +968,7 @@ impl SettingsView<'_> {
     fn rows(&self, region: Rect) -> Vec<Row> {
         let width = obelus_component::settings::description_width(region.width);
         self.settings
-            .rows(self.offering.as_ref())
+            .rows(&self.offerings)
             .iter()
             .map(|shown| {
                 let mut row = self.row(shown, width);
@@ -987,7 +1132,7 @@ impl SettingsView<'_> {
                 pinned: None,
                 scope: None,
             },
-            Shown::AddVariable { opens } => Row {
+            Shown::AddVariable { opens, .. } => Row {
                 opens: opens.map(|agent| Heading::Environment(agent.to_string())),
                 label: shown.label().to_string(),
                 matched: self.settings.matched_in(shown.label()),
@@ -1922,7 +2067,7 @@ impl SettingsView<'_> {
             name_at = left + 3;
         }
 
-        let (state, colour) = self.state_of(agent);
+        let (state, spans) = self.state_spans(area, agent);
         let taken = u16::try_from(text_width(&state)).unwrap_or(0);
         let room = inner.saturating_sub(taken + 2);
         write_marked(
@@ -1941,10 +2086,8 @@ impl SettingsView<'_> {
                 self.theme.picker_match_background,
             ),
         );
-        if let Ok(offset) = u16::try_from(
-            usize::from(area.width).saturating_sub(text_width(&state) + usize::from(INDENT)),
-        ) {
-            write(cells, area.x + offset, area.y, &state, plain.fg(colour));
+        for span in &spans {
+            write(cells, span.x, area.y, &span.words, plain.fg(span.colour));
         }
 
         // Under the name rather than under the glyph: the glyph is a mark
@@ -2016,28 +2159,72 @@ impl SettingsView<'_> {
         facts.join(" \u{b7} ")
     }
 
-    /// What a card's right-hand corner says, and in what colour.
-    fn state_of(&self, agent: &Listed) -> (String, ratatui::style::Color) {
+    /// Placed right-hand state segments for an agent card, shared by drawing
+    /// ([`Self::card`]) and hit-testing ([`Self::agent_card_at`]).
+    fn state_spans(&self, area: Rect, agent: &Listed) -> (String, Vec<StateSpan>) {
+        let pieces = self.state_of(agent);
+        let state: String = pieces.iter().map(|(words, _, _)| words.as_str()).collect();
+        let Ok(offset) = u16::try_from(
+            usize::from(area.width).saturating_sub(text_width(&state) + usize::from(INDENT)),
+        ) else {
+            return (state, Vec::new());
+        };
+        let mut x = area.x + offset;
+        let mut spans = Vec::with_capacity(pieces.len());
+        for (words, colour, is_update) in pieces {
+            let width = u16::try_from(text_width(&words)).unwrap_or(u16::MAX);
+            spans.push(StateSpan {
+                x,
+                width,
+                words,
+                colour,
+                is_update,
+            });
+            x = x.saturating_add(width);
+        }
+        (state, spans)
+    }
+
+    /// What a card's right-hand corner says, in what colour, and whether each
+    /// piece is the clickable `Update ▸` label.
+    ///
+    /// An active agent keeps its green `● Active` badge even when a newer
+    /// version is available, with `Update ▸` beside it -- the same way a worn
+    /// theme card does (`theme_state`).
+    fn state_of(&self, agent: &Listed) -> Vec<(String, ratatui::style::Color, bool)> {
         use obelus_agent::Status;
+        let active = (
+            format!("\u{25cf} {}", obelus_i18n::settings_page::active()),
+            self.theme.change_added,
+            false,
+        );
+        let update = (
+            format!("{} \u{25b8}", obelus_i18n::settings_page::update()),
+            self.theme.change_modified,
+            true,
+        );
         match &agent.status {
-            Status::Installed if agent.active => (
-                format!("\u{25cf} {}", obelus_i18n::settings_page::active()),
-                self.theme.change_added,
-            ),
-            Status::Installed => (
+            Status::Installed if agent.active => vec![active],
+            Status::Installed => vec![(
                 obelus_i18n::settings_page::installed().to_string(),
                 self.theme.gutter,
-            ),
-            Status::Outdated { .. } => (
-                format!("{} \u{25b8}", obelus_i18n::settings_page::update()),
-                self.theme.change_modified,
-            ),
-            Status::Missing | Status::Failed(_) => (
+                false,
+            )],
+            Status::Outdated { .. } if agent.active => vec![
+                active,
+                (" \u{b7} ".to_string(), self.theme.gutter, false),
+                update,
+            ],
+            Status::Outdated { .. } => vec![update],
+            Status::Missing | Status::Failed(_) => vec![(
                 format!("{} \u{25b8}", obelus_i18n::settings_page::install()),
                 self.theme.foreground,
-            ),
-            Status::Installing { .. } => (self.installing(agent), self.theme.foreground),
-            Status::Unavailable(why) => ((*why).to_string(), self.theme.gutter),
+                false,
+            )],
+            Status::Installing { .. } => {
+                vec![(self.installing(agent), self.theme.foreground, false)]
+            }
+            Status::Unavailable(why) => vec![((*why).to_string(), self.theme.gutter, false)],
         }
     }
 

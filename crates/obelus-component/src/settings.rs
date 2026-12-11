@@ -90,10 +90,10 @@ pub enum SettingsOutcome {
     RemoveTheme(String),
     /// A theme taken from the registry should be worn, and kept.
     WearTheme(String),
-    /// An agent should be the one Obelus talks to.
+    /// An agent should be among those Obelus may talk to.
     Activate(String),
-    /// Whichever agent was active should stop being.
-    Deactivate,
+    /// This agent should stop being active, by its registry id.
+    Deactivate(String),
     /// A setting with choices wants its list: which setting, what the
     /// choices are, and which one it is set to now.
     ///
@@ -122,32 +122,52 @@ pub enum SettingsOutcome {
     /// Every command should be on the keys its layout gives it -- asked
     /// first, because it takes every key the reader chose.
     ResetAllKeys,
-    /// One of the active agent's settings wants its values.
+    /// One of an active agent's settings wants its values.
     ///
-    /// Which setting, by the agent's id for it. What the values are is not
-    /// carried: they came from the application in the first place, and a
-    /// list of them travelling back out would be a second copy to keep
-    /// level with the first.
+    /// Which agent and which setting, by the registry id and the agent's id
+    /// for the setting. What the values are is not carried: they came from
+    /// the application in the first place, and a list of them travelling back
+    /// out would be a second copy to keep level with the first.
     ///
     /// Its own outcome and not [`SettingsOutcome::Choose`]: that one names
     /// a setting of Obelus's own by a key Obelus wrote, and this one names
     /// somebody else's setting in somebody else's words.
-    ChooseForAgent(String),
+    ChooseForAgent {
+        /// Which agent, by its registry id.
+        agent: String,
+        /// Which setting, by the agent's id for it.
+        setting: String,
+    },
     /// One of them should stop being set, and go back to being the
     /// agent's.
     ///
     /// `delete`, which is what it means on the project's page: take this one
     /// out. Here what is left is not a default of Obelus's but the agent's
     /// own answer, which is the third state every one of these rows has.
-    UnsetForAgent(String),
+    UnsetForAgent {
+        /// Which agent, by its registry id.
+        agent: String,
+        /// Which setting, by the agent's id for it.
+        setting: String,
+    },
     /// Something on the chat page wants doing.
     Bot(Reaching),
-    /// One of the active agent's variables wants a new value, by its name.
-    EditVariable(String),
-    /// The reader is adding a variable to the active agent's environment.
-    AddVariable,
+    /// One of an active agent's variables wants a new value, by its name.
+    EditVariable {
+        /// Which agent, by its registry id.
+        agent: String,
+        /// What the variable is called.
+        name: String,
+    },
+    /// The reader is adding a variable to this active agent's environment.
+    AddVariable(String),
     /// One of them should go, by its name.
-    RemoveVariable(String),
+    RemoveVariable {
+        /// Which agent, by its registry id.
+        agent: String,
+        /// What the variable is called.
+        name: String,
+    },
     /// The reader is done with the view.
     Cancelled,
 }
@@ -366,6 +386,8 @@ pub struct Cards<'a> {
 /// mutable borrow of. Small, and built where the cards are already built.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offering {
+    /// Which agent this is, by the registry's id for it.
+    pub id: String,
     /// What to call it, which is the heading its settings sit under.
     pub name: String,
     /// What it said it can be set to, the last time this Obelus asked or
@@ -405,9 +427,11 @@ pub enum Shown<'a> {
         /// The group it opens, where it is the first of one on show.
         opens: Option<obelus_config::Group>,
     },
-    /// One thing the active agent offers, and what the reader has said a
+    /// One thing an active agent offers, and what the reader has said a
     /// new conversation should start it on.
     Agent {
+        /// Which agent this is, by its registry id.
+        agent_id: &'a str,
         /// What the agent offers, in the agent's own words.
         offer: &'a Offer,
         /// Which of its values the reader has chosen, if they have chosen
@@ -436,6 +460,8 @@ pub enum Shown<'a> {
     /// and a row that looked like its neighbours would be read as taking
     /// effect at theirs.
     Variable {
+        /// Which agent this variable belongs to, by its registry id.
+        agent_id: &'a str,
         /// What it is called.
         name: &'a str,
         /// What it holds.
@@ -446,6 +472,8 @@ pub enum Shown<'a> {
     },
     /// The row a variable is added from, last in the agent's environment.
     AddVariable {
+        /// Which agent this adds a variable to, by its registry id.
+        agent_id: &'a str,
         /// The agent whose environment it opens the heading of, where there
         /// is nothing above it in the group.
         opens: Option<&'a str>,
@@ -851,7 +879,7 @@ impl Settings {
         }
         self.reached = reached;
         if self.on_bot() {
-            self.window.set_count(self.row_count(None));
+            self.window.set_count(self.row_count(&[]));
         }
     }
 
@@ -992,7 +1020,7 @@ impl Settings {
         if !self.on_keys() {
             return;
         }
-        self.window.set_count(self.row_count(None));
+        self.window.set_count(self.row_count(&[]));
         if let Some(KeyRow::Key { command, slot }) = focused {
             let slot = slot.min(self.held(command).len().saturating_sub(1));
             let landed = self.key_rows().iter().position(|row| {
@@ -1078,10 +1106,10 @@ impl Settings {
     /// not exist, which is none -- so its window had nothing in it and the
     /// page drew nothing at all.
     #[must_use]
-    pub fn row_count(&self, offering: Option<&Offering>) -> usize {
+    pub fn row_count(&self, offerings: &[Offering]) -> usize {
         match self.on_keys() {
             true => self.key_rows().len(),
-            false => self.rows(offering).len(),
+            false => self.rows(offerings).len(),
         }
     }
 
@@ -1096,7 +1124,7 @@ impl Settings {
         &mut self,
         rows: isize,
         cards: Cards<'_>,
-        offering: Option<&Offering>,
+        offerings: &[Offering],
         room: (u16, u16),
     ) {
         if self.binding.is_some() || self.dialling.is_some() {
@@ -1104,7 +1132,7 @@ impl Settings {
         }
         let heights = match self.on_cards() {
             true => self.card_heights(cards, room),
-            false => self.entry_heights(room, offering),
+            false => self.entry_heights(room, offerings),
         };
         self.window.scroll_rows(rows, &heights);
     }
@@ -1208,9 +1236,9 @@ impl Settings {
     }
 
     /// Puts a run of text into it, which is what a paste is.
-    pub fn put_in_query(&mut self, said: &str, offering: Option<&Offering>) {
+    pub fn put_in_query(&mut self, said: &str, offerings: &[Offering]) {
         self.query.put(said);
-        self.settle(offering);
+        self.settle(offerings);
     }
 
     /// Puts the filter's caret where a cell of its row is.
@@ -1233,9 +1261,9 @@ impl Settings {
     }
 
     /// The same, and takes it out.
-    pub fn cut_query(&mut self, offering: Option<&Offering>) -> (String, Copied) {
+    pub fn cut_query(&mut self, offerings: &[Offering]) -> (String, Copied) {
         let taken = self.query.cut();
-        self.settle(offering);
+        self.settle(offerings);
         taken
     }
 
@@ -1243,9 +1271,16 @@ impl Settings {
     ///
     /// For a pointer: the keys move it a step at a time and have no use for
     /// naming a row outright, and a press names one.
-    pub fn select_row(&mut self, row: usize, offering: Option<&Offering>) {
+    /// Moves the focus to a row of the settings or chat tab.
+    pub fn select_row(&mut self, row: usize, offerings: &[Offering]) {
         self.window
-            .set_focus(row.min(self.row_count(offering).saturating_sub(1)));
+            .set_focus(row.min(self.row_count(offerings).saturating_sub(1)));
+    }
+
+    /// Moves the focus to a card on the agents or themes tab.
+    pub fn select_card(&mut self, card: usize, count: usize) {
+        self.window.set_count(count);
+        self.window.set_focus(card);
     }
 
     /// Which row has the focus.
@@ -1290,7 +1325,7 @@ impl Settings {
     // from the table Obelus ships with and from what the application
     // handed in, and a page that lent itself out here could not move its
     // own window while it held them.
-    pub fn rows<'a>(&self, offering: Option<&'a Offering>) -> Vec<Shown<'a>> {
+    pub fn rows<'a>(&self, offerings: &'a [Offering]) -> Vec<Shown<'a>> {
         if self.on_cards() || self.on_keys() {
             return Vec::new();
         }
@@ -1322,62 +1357,67 @@ impl Settings {
         // simply nothing to say, because there is nothing a project could do
         // with it.
         //
-        // And the agent's own, under a heading of its name. Last, because
-        // Obelus's settings are the page a reader came to and an agent's
-        // are about somewhere else; and a group rather than a tab of its
-        // own, because it is the same shape of thing -- a name, a line
+        // And each active agent's own, under a heading of its name. Last,
+        // because Obelus's settings are the page a reader came to and an
+        // agent's are about somewhere else; and a group rather than a tab of
+        // its own, because it is the same shape of thing -- a name, a line
         // about it, and one control -- and a reader looking for the one
         // about thinking should not have to guess which page it is filed
         // under.
-        let Some(offering) = offering.filter(|_| !self.on_project()) else {
+        if self.on_project() {
             return rows;
-        };
-        let mut opens = Some(offering.name.as_str());
-        for offer in &offering.offers {
-            if !(query.is_empty() || offer.name.to_lowercase().contains(&query)) {
-                continue;
+        }
+        for offering in offerings {
+            let mut opens = Some(offering.name.as_str());
+            for offer in &offering.offers {
+                if !(query.is_empty() || offer.name.to_lowercase().contains(&query)) {
+                    continue;
+                }
+                rows.push(Shown::Agent {
+                    agent_id: &offering.id,
+                    offer,
+                    chosen: offering.chosen.get(&offer.id).map(String::as_str),
+                    opens: opens.take(),
+                    agent: &offering.name,
+                });
             }
-            rows.push(Shown::Agent {
-                offer,
-                chosen: offering.chosen.get(&offer.id).map(String::as_str),
-                opens: opens.take(),
-                agent: &offering.name,
-            });
-        }
-        // The reason there are none, where there are none and the reader
-        // has not narrowed them away themselves: a group that was simply
-        // not drawn would say the agent has nothing to be set, which is a
-        // sentence about the agent and one Obelus has no grounds for.
-        if let Some(saying) = offering.silence.as_deref()
-            && query.is_empty()
-            && let Some(opens) = opens
-        {
-            rows.push(Shown::Silent { saying, opens });
-        }
-        // And what it is started with, as a group of its own after them --
-        // see `Shown::Variable`. The row that adds one is there whatever
-        // the agent has said, because this is the reader's and not the
-        // agent's: an agent that never answered can still be given a proxy
-        // to answer through.
-        let mut opens = Some(offering.name.as_str());
-        for (name, value) in &offering.environment {
-            if !(query.is_empty() || name.to_lowercase().contains(&query)) {
-                continue;
+            // The reason there are none, where there are none and the reader
+            // has not narrowed them away themselves: a group that was simply
+            // not drawn would say the agent has nothing to be set, which is a
+            // sentence about the agent and one Obelus has no grounds for.
+            if let Some(saying) = offering.silence.as_deref()
+                && query.is_empty()
+                && let Some(opens) = opens
+            {
+                rows.push(Shown::Silent { saying, opens });
             }
-            rows.push(Shown::Variable {
-                name,
-                value,
-                opens: opens.take(),
-            });
-        }
-        if query.is_empty()
-            || obelus_i18n::settings_page::add_a_variable()
-                .to_lowercase()
-                .contains(&query)
-        {
-            rows.push(Shown::AddVariable {
-                opens: opens.take(),
-            });
+            // And what it is started with, as a group of its own after them --
+            // see `Shown::Variable`. The row that adds one is there whatever
+            // the agent has said, because this is the reader's and not the
+            // agent's: an agent that never answered can still be given a proxy
+            // to answer through.
+            let mut opens = Some(offering.name.as_str());
+            for (name, value) in &offering.environment {
+                if !(query.is_empty() || name.to_lowercase().contains(&query)) {
+                    continue;
+                }
+                rows.push(Shown::Variable {
+                    agent_id: &offering.id,
+                    name,
+                    value,
+                    opens: opens.take(),
+                });
+            }
+            if query.is_empty()
+                || obelus_i18n::settings_page::add_a_variable()
+                    .to_lowercase()
+                    .contains(&query)
+            {
+                rows.push(Shown::AddVariable {
+                    agent_id: &offering.id,
+                    opens: opens.take(),
+                });
+            }
         }
         rows
     }
@@ -1573,7 +1613,7 @@ impl Settings {
         key: &KeyEvent,
         config: &Config,
         cards: Cards<'_>,
-        offering: Option<&Offering>,
+        offerings: &[Offering],
         room: (u16, u16),
     ) -> SettingsOutcome {
         let agents = cards.agents;
@@ -1719,6 +1759,25 @@ impl Settings {
                 _ => {}
             }
         }
+        // On the agents page, `alt+u` updates an outdated agent -- handled
+        // here alongside the keys page's alt chords, before the filter rejects
+        // modified keys.
+        if self.on_agents()
+            && KeyChord::from_event(key)
+                == Some(KeyChord::new(KeyCode::Char('u'), KeyModifiers::ALT))
+        {
+            let shown = self.agents(agents);
+            self.window.set_count(shown.len());
+            if !shown.is_empty() && self.window.reach_for_the_focus() {
+                return SettingsOutcome::Consumed;
+            }
+            return match shown.get(self.window.focus()) {
+                Some(listed) if matches!(listed.status, Status::Outdated { .. }) => {
+                    SettingsOutcome::Install(listed.agent.id.clone())
+                }
+                _ => SettingsOutcome::Consumed,
+            };
+        }
 
         // The same rule every other view follows: a modifier Obelus has no
         // meaning for disqualifies the key rather than being ignored.
@@ -1743,7 +1802,7 @@ impl Settings {
             return SettingsOutcome::Ignored;
         }
         let bare = modifiers == KeyModifiers::NONE;
-        let rows = self.rows(offering);
+        let rows = self.rows(offerings);
         let keys = self.keys();
         // How many things the focus can be on: the rows of the page, or the
         // agents that the query leaves.
@@ -1753,7 +1812,7 @@ impl Settings {
         } else if self.on_themes() {
             themes.len()
         } else {
-            self.row_count(offering)
+            self.row_count(offerings)
         };
 
         // How far a page moves: the rows a group shows, or however many
@@ -1814,26 +1873,31 @@ impl Settings {
             // cannot move about in is the thing this whole page filters
             // with.
             KeyCode::Tab if bare => {
-                self.step_tab(true, offering);
+                self.step_tab(true, offerings);
                 SettingsOutcome::Consumed
             }
             KeyCode::BackTab => {
-                self.step_tab(false, offering);
+                self.step_tab(false, offerings);
                 SettingsOutcome::Consumed
             }
             // Enter and space open a list or flip a switch: both are what a
             // reader reaches for, and neither has another job here.
-            // On the agents page, enter is whatever the card offers: a
-            // button while there is one, and the choice of which agent to
-            // talk to once there is something to talk to.
+            // On the agents page, enter toggles activation for any installed
+            // agent (even when a newer version is available, so an update
+            // never blocks turning an agent on or off) and installs one that
+            // is not here yet; `alt+u` updates an outdated agent.
             KeyCode::Enter if bare && self.on_agents() => {
                 match self.agents(agents).get(self.window.focus()) {
                     Some(listed) => match &listed.status {
-                        Status::Missing | Status::Failed(_) | Status::Outdated { .. } => {
+                        Status::Missing | Status::Failed(_) => {
                             SettingsOutcome::Install(listed.agent.id.clone())
                         }
-                        Status::Installed if listed.active => SettingsOutcome::Deactivate,
-                        Status::Installed => SettingsOutcome::Activate(listed.agent.id.clone()),
+                        Status::Installed | Status::Outdated { .. } if listed.active => {
+                            SettingsOutcome::Deactivate(listed.agent.id.clone())
+                        }
+                        Status::Installed | Status::Outdated { .. } => {
+                            SettingsOutcome::Activate(listed.agent.id.clone())
+                        }
                         // Nothing to press while it is running, and nothing
                         // to press on one Obelus cannot install.
                         Status::Installing { .. } | Status::Unavailable(_) => {
@@ -1908,9 +1972,12 @@ impl Settings {
                 if bare && matches!(rows.get(self.window.focus()), Some(Shown::Agent { .. })) =>
             {
                 match rows.get(self.window.focus()) {
-                    Some(Shown::Agent { offer, .. }) => {
-                        SettingsOutcome::ChooseForAgent(offer.id.clone())
-                    }
+                    Some(Shown::Agent {
+                        agent_id, offer, ..
+                    }) => SettingsOutcome::ChooseForAgent {
+                        agent: (*agent_id).to_string(),
+                        setting: offer.id.clone(),
+                    },
                     _ => SettingsOutcome::Consumed,
                 }
             }
@@ -1918,18 +1985,20 @@ impl Settings {
             // under them adds one.
             KeyCode::Enter
                 if bare
-                    && let Some(Shown::Variable { name, .. }) = rows.get(self.window.focus()) =>
+                    && let Some(Shown::Variable { agent_id, name, .. }) =
+                        rows.get(self.window.focus()) =>
             {
-                SettingsOutcome::EditVariable((*name).to_string())
+                SettingsOutcome::EditVariable {
+                    agent: (*agent_id).to_string(),
+                    name: (*name).to_string(),
+                }
             }
             KeyCode::Enter
                 if bare
-                    && matches!(
-                        rows.get(self.window.focus()),
-                        Some(Shown::AddVariable { .. })
-                    ) =>
+                    && let Some(Shown::AddVariable { agent_id, .. }) =
+                        rows.get(self.window.focus()) =>
             {
-                SettingsOutcome::AddVariable
+                SettingsOutcome::AddVariable((*agent_id).to_string())
             }
             KeyCode::Enter if bare => {
                 match rows.get(self.window.focus()).and_then(Shown::setting) {
@@ -1949,11 +2018,18 @@ impl Settings {
             // own answer, so there is something to go back to.
             KeyCode::Delete | KeyCode::Backspace
                 if self.query.leaves_to_the_row(key)
-                    && let Some(Shown::Agent { offer, chosen, .. }) =
-                        rows.get(self.window.focus()) =>
+                    && let Some(Shown::Agent {
+                        agent_id,
+                        offer,
+                        chosen,
+                        ..
+                    }) = rows.get(self.window.focus()) =>
             {
                 match chosen {
-                    Some(_) => SettingsOutcome::UnsetForAgent(offer.id.clone()),
+                    Some(_) => SettingsOutcome::UnsetForAgent {
+                        agent: (*agent_id).to_string(),
+                        setting: offer.id.clone(),
+                    },
                     // Already the agent's. Consumed rather than ignored:
                     // the key means this here, and letting it fall through
                     // to the filter would put a character in it.
@@ -1964,9 +2040,13 @@ impl Settings {
             // agent's other rows too: this one is not said any more.
             KeyCode::Delete | KeyCode::Backspace
                 if self.query.leaves_to_the_row(key)
-                    && let Some(Shown::Variable { name, .. }) = rows.get(self.window.focus()) =>
+                    && let Some(Shown::Variable { agent_id, name, .. }) =
+                        rows.get(self.window.focus()) =>
             {
-                SettingsOutcome::RemoveVariable((*name).to_string())
+                SettingsOutcome::RemoveVariable {
+                    agent: (*agent_id).to_string(),
+                    name: (*name).to_string(),
+                }
             }
             // A field the reader set, forgotten: what `delete` means
             // everywhere else on this page.
@@ -2004,7 +2084,7 @@ impl Settings {
                 match self.query.handle_key(key) {
                     true => {
                         if self.query.said() != said {
-                            self.settle(offering);
+                            self.settle(offerings);
                         }
                         SettingsOutcome::Consumed
                     }
@@ -2145,11 +2225,11 @@ impl Settings {
         self.page = at;
         self.query = Field::new();
         self.query.put(said);
-        self.settle(None);
+        self.settle(&[]);
     }
 
     /// Moves to the next tab, or the previous one, wrapping.
-    fn step_tab(&mut self, forward: bool, offering: Option<&Offering>) {
+    fn step_tab(&mut self, forward: bool, offerings: &[Offering]) {
         // Every tab, not every group: the agents are a tab and not a group,
         // and a walk that stopped at the groups could never reach them.
         // The project's page has one, so this walks it onto itself.
@@ -2160,15 +2240,15 @@ impl Settings {
             (false, 0) => last,
             (false, at) => at - 1,
         };
-        self.settle(offering);
+        self.settle(offerings);
     }
 
     /// Puts the focus back on a row that exists, after the rows change.
     ///
     /// And the window back to the top, because the rows a query leaves are
     /// not the rows the window was scrolled through.
-    fn settle(&mut self, offering: Option<&Offering>) {
-        self.window.set_count(self.row_count(offering));
+    fn settle(&mut self, offerings: &[Offering]) {
+        self.window.set_count(self.row_count(offerings));
         self.window.home();
     }
 
@@ -2206,13 +2286,13 @@ impl Settings {
 
     /// And the same for a page of settings, whose entries are as tall as
     /// what they have to say.
-    pub fn settle_rows(&mut self, room: (u16, u16), offering: Option<&Offering>) {
-        let heights = self.entry_heights(room, offering);
+    pub fn settle_rows(&mut self, room: (u16, u16), offerings: &[Offering]) {
+        let heights = self.entry_heights(room, offerings);
         self.window.settle_by_height(&heights, room.1);
     }
 
     /// How tall each entry of a page of settings or of keys is.
-    fn entry_heights(&self, room: (u16, u16), offering: Option<&Offering>) -> Vec<u16> {
+    fn entry_heights(&self, room: (u16, u16), offerings: &[Offering]) -> Vec<u16> {
         match self.on_keys() {
             // A key is a name and a chord: one row, the way it always was.
             // The layout above them is a setting, and as tall as one.
@@ -2231,7 +2311,7 @@ impl Settings {
                 })
                 .collect(),
             false => self
-                .rows(offering)
+                .rows(offerings)
                 .iter()
                 .map(|shown| self.setting_rows(shown, description_width(room.0)))
                 .collect(),
@@ -2262,7 +2342,7 @@ impl Settings {
             Shown::Obelus { opens, .. } => u16::from(opens.is_some()) * 2,
             Shown::Agent { opens, .. } => u16::from(opens.is_some()) * HEADING_ROWS,
             Shown::Silent { .. } => HEADING_ROWS,
-            Shown::Variable { opens, .. } | Shown::AddVariable { opens } => {
+            Shown::Variable { opens, .. } | Shown::AddVariable { opens, .. } => {
                 u16::from(opens.is_some()) * HEADING_ROWS
             }
             Shown::Bot { opens, .. } => u16::from(opens.is_some()) * 2,
@@ -2271,5 +2351,100 @@ impl Settings {
         // nothing to put a name on.
         let named = u16::from(!matches!(shown, Shown::Silent { .. }));
         heading + named + about + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use obelus_agent::{Agent, Distribution, Listed, Status};
+    use obelus_config::Config;
+
+    use super::{Cards, Settings, SettingsOutcome};
+
+    /// On the Agents tab, `Enter` activates or deactivates an installed agent
+    /// even when a newer version is available, while `Alt+u` updates it.
+    ///
+    /// Broken deliberately by routing `Status::Outdated` to `Install` on
+    /// `Enter` and ignoring `Alt+u`: `Enter` returned `Install` instead of
+    /// `Activate` / `Deactivate` and `Alt+u` returned `Consumed`.
+    #[test]
+    fn an_outdated_agent_toggles_on_enter_and_updates_on_alt_u() {
+        let mut settings = Settings::new();
+        settings.step_tab(false, &[]);
+        assert!(settings.on_agents());
+
+        let config = Config::default();
+        let make = |active| {
+            vec![Listed {
+                agent: Agent {
+                    id: "agent-0".to_string(),
+                    name: "Agent 0".to_string(),
+                    version: "1.0.0".to_string(),
+                    description: "An agent with an update".to_string(),
+                    authors: vec!["Somebody".to_string()],
+                    license: "MIT".to_string(),
+                    website: None,
+                    icon: None,
+                    distribution: Distribution::Node {
+                        package: "agent-0@1.0.0".to_string(),
+                        arguments: Vec::new(),
+                    },
+                },
+                status: Status::Outdated {
+                    installed: "0.9.0".to_string(),
+                },
+                progress: None,
+                active,
+            }]
+        };
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let alt_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::ALT);
+
+        let inactive = make(false);
+        assert_eq!(
+            settings.handle_key(
+                &enter,
+                &config,
+                Cards {
+                    agents: &inactive,
+                    themes: &[],
+                },
+                &[],
+                (76, 16),
+            ),
+            SettingsOutcome::Activate("agent-0".to_string()),
+            "enter on an inactive outdated agent should activate it"
+        );
+        assert_eq!(
+            settings.handle_key(
+                &alt_u,
+                &config,
+                Cards {
+                    agents: &inactive,
+                    themes: &[],
+                },
+                &[],
+                (76, 16),
+            ),
+            SettingsOutcome::Install("agent-0".to_string()),
+            "alt+u on an outdated agent should update it"
+        );
+
+        let active = make(true);
+        assert_eq!(
+            settings.handle_key(
+                &enter,
+                &config,
+                Cards {
+                    agents: &active,
+                    themes: &[],
+                },
+                &[],
+                (76, 16),
+            ),
+            SettingsOutcome::Deactivate("agent-0".to_string()),
+            "enter on an active outdated agent should deactivate it"
+        );
     }
 }

@@ -78,8 +78,13 @@ enum Open {
         /// The first line on screen, counted from zero.
         top: usize,
     },
-    /// A conversation, by what claims it.
-    Conversation(ChatId),
+    /// A conversation, by what claims it and which agent had it.
+    Conversation {
+        /// What claims it.
+        which: ChatId,
+        /// Which agent had it, where recorded.
+        agent: Option<String>,
+    },
     /// The notes, with the note the selection was on.
     Notes {
         /// By its name, because a note added above it since would move
@@ -194,7 +199,12 @@ fn read(path: &Path) -> Option<Record> {
                         });
                     }
                     if let Some(name) = row.get("conversation").and_then(toml::Value::as_str) {
-                        return ChatId::read(name).map(Open::Conversation);
+                        let agent = row
+                            .get("agent")
+                            .and_then(toml::Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string);
+                        return ChatId::read(name).map(|which| Open::Conversation { which, agent });
                     }
                     let number = |key: &str| {
                         row.get(key)
@@ -251,8 +261,11 @@ fn to_toml(tree: &Path, record: &Record) -> String {
                 out.push_str(&format!("file = {}\n", quoted(&path.to_string_lossy())));
                 out.push_str(&format!("line = {line}\ncolumn = {column}\ntop = {top}\n"));
             }
-            Open::Conversation(which) => {
+            Open::Conversation { which, agent } => {
                 out.push_str(&format!("conversation = {}\n", quoted(&which.file_name())));
+                if let Some(agent) = agent {
+                    out.push_str(&format!("agent = {}\n", quoted(agent)));
+                }
             }
             Open::Notes { on } => {
                 out.push_str("notes = true\n");
@@ -347,7 +360,10 @@ impl App {
                         top: buffer.viewport().top.get(),
                     })
                 }
-                Some(Document::Chat(talk)) => talk.which().map(Open::Conversation),
+                Some(Document::Chat(talk)) => talk.which().map(|which| Open::Conversation {
+                    which,
+                    agent: self.agent_of(talk),
+                }),
                 Some(Document::Notes(notes)) => Some(Open::Notes {
                     on: notes.selected_note().map(|note| note.id.clone()),
                 }),
@@ -457,7 +473,7 @@ impl App {
             .iter()
             .filter_map(|open| match open {
                 Open::File { path, .. } => Some(self.reopening.tree.join(path)),
-                Open::Conversation(_) | Open::Notes { .. } | Open::Discussion(_) => None,
+                Open::Conversation { .. } | Open::Notes { .. } | Open::Discussion(_) => None,
             })
             .collect();
         let records = self
@@ -506,17 +522,17 @@ impl App {
         };
         let tree = self.reopening.tree.clone();
         // Which conversation is which, read once for all of them. Asked of
-        // the agent in use, because a session is a name one agent minted.
+        // the agents in use, because a session is a name one agent minted.
         //
         // Nothing forgotten for being old: every row asked for here is one
         // the reader left on screen, which is the conversation being read
         // that the forgetting spares -- and nothing has claimed it yet to
         // say so, because coming back is what claims it.
-        let agent = self.settled.config.agent.clone();
+        let active = self.settled.config.agent.clone();
         let sessions = record
             .open
             .iter()
-            .any(|open| matches!(open, Open::Conversation(_)))
+            .any(|open| matches!(open, Open::Conversation { .. }))
             .then(|| obelus_agent::acp::sessions::read(&self.working_directory, 0).remembered())
             .flatten();
         let mut landed: Vec<Option<DocumentId>> = Vec::new();
@@ -536,15 +552,22 @@ impl App {
                         .and_then(|(_, buffer)| buffer.take());
                     self.reopen_file(&path, buffer, line, column, top)
                 }
-                Open::Conversation(which) => {
-                    let kept = agent.as_deref().and_then(|agent| {
-                        sessions
-                            .as_ref()?
-                            .get(&which, agent, &self.working_directory)
-                    });
-                    let at = kept
-                        .cloned()
-                        .and_then(|kept| self.reopen_conversation(which, &kept));
+                Open::Conversation { which, agent } => {
+                    let found = match agent {
+                        Some(agent) if active.iter().any(|known| known == &agent) => sessions
+                            .as_ref()
+                            .and_then(|table| table.get(&which, &agent, &self.working_directory))
+                            .map(|kept| (agent, kept.clone())),
+                        Some(_) => None,
+                        None => active.iter().find_map(|agent| {
+                            sessions
+                                .as_ref()?
+                                .get(&which, agent, &self.working_directory)
+                                .map(|kept| (agent.clone(), kept.clone()))
+                        }),
+                    };
+                    let at = found
+                        .and_then(|(agent, kept)| self.reopen_conversation(which, agent, &kept));
                     talked |= at.is_some();
                     at
                 }
@@ -612,6 +635,7 @@ impl App {
     fn reopen_conversation(
         &mut self,
         which: ChatId,
+        agent: String,
         kept: &obelus_agent::acp::sessions::Kept,
     ) -> Option<DocumentId> {
         let open = self.documents.iter().position(|document| {
@@ -631,6 +655,7 @@ impl App {
         };
         let topic = Topic::of(&which);
         let talk = crate::conversation::Conversation {
+            agent: Some(agent),
             told: kept.told.clone(),
             introduced: kept.introduced,
             topic,
@@ -668,8 +693,14 @@ mod tests {
                 Open::Notes {
                     on: NoteId::read("0123456R"),
                 },
-                Open::Conversation(ChatId::Loose("a session/with odd bytes".to_string())),
-                Open::Conversation(ChatId::read("FTMER3E6").expect("a note's name")),
+                Open::Conversation {
+                    which: ChatId::Loose("a session/with odd bytes".to_string()),
+                    agent: Some("claude-acp".to_string()),
+                },
+                Open::Conversation {
+                    which: ChatId::read("FTMER3E6").expect("a note's name"),
+                    agent: Some("codex-acp".to_string()),
+                },
                 Open::Discussion(obelus_github::Asked::PullRequest(227)),
                 Open::Discussion(obelus_github::Asked::Issue(12)),
             ],

@@ -138,6 +138,13 @@ impl Topic {
 pub struct Conversation {
     /// What it is about.
     pub topic: Topic,
+    /// Which agent this conversation is with, by the registry's id for it.
+    ///
+    /// `None` until one is bound -- either opened when no agent was active, or
+    /// started in a test before a fake agent was attached. Once set, every
+    /// session request, prompt and event for this conversation goes through
+    /// that agent's connection and no other.
+    pub agent: Option<String>,
     /// Which conversation on the agent this is, once it has opened one.
     ///
     /// `None` until then, which is a real state and not a gap: opening the

@@ -293,11 +293,12 @@ pub struct Config {
     /// the thing it says was done. `obelus` unless the reader says
     /// otherwise: to them the agent is part of the editor they are in.
     pub role: String,
-    /// Which agent Obelus talks to, by the registry's own name for it.
+    /// Which agents Obelus may talk to, by the registry's own name for each.
     ///
-    /// One, or none. Two would mean every question having to say which
-    /// agent it was for, and a reader having to know.
-    pub agent: Option<String>,
+    /// None, one, or several -- in the order the reader activated them. Written
+    /// in the file as a string for one and an array for several, so an older
+    /// file with a single `agent = "..."` reads unchanged.
+    pub agent: Vec<String>,
     /// Which table of keys the reader's own are laid over, by the
     /// layout's name: the function keys, or control and alt.
     ///
@@ -458,7 +459,7 @@ impl Default for Config {
             role: ROLES[0].to_string(),
             // None until the reader installs one: Obelus does not choose an
             // agent for anybody.
-            agent: None,
+            agent: Vec::new(),
             keys_from: KEY_LAYOUTS[0].to_string(),
             // Nothing moved: the table Obelus ships with.
             keys: std::collections::BTreeMap::new(),
@@ -1224,7 +1225,7 @@ impl Config {
             "keys_from" => Some(Value::Choice(self.keys_from.clone())),
             "build_jobs" => Some(Value::Choice(self.build_jobs.clone())),
             "role" => Some(Value::Choice(self.role.clone())),
-            "agent" => Some(Value::Choice(self.agent.clone().unwrap_or_default())),
+            "agent" => Some(Value::Names(self.agent.clone())),
             "chat" => Some(Value::Choice(self.chat.clone().unwrap_or_default())),
             _ => None,
         }
@@ -1264,10 +1265,23 @@ impl Config {
             ("keys_from", Value::Choice(word)) => self.keys_from = word.clone(),
             ("build_jobs", Value::Choice(word)) => self.build_jobs = word.clone(),
             ("role", Value::Choice(word)) => self.role = word.clone(),
-            // An empty word is nobody, which is how a reader stops talking
-            // to an agent without a second setting meaning "off".
+            // An empty word is nobody; a single word replaces the list, and a
+            // list sets every active agent in order without repeats.
             ("agent", Value::Choice(word)) => {
-                self.agent = (!word.is_empty()).then(|| word.clone());
+                self.agent = if word.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![word.clone()]
+                };
+            }
+            ("agent", Value::Names(names)) => {
+                let mut active = Vec::new();
+                for name in names {
+                    if !name.is_empty() && !active.iter().any(|seen| seen == name) {
+                        active.push(name.clone());
+                    }
+                }
+                self.agent = active;
             }
             // The same: an empty word is no chat.
             ("chat", Value::Choice(word)) => {
@@ -1275,6 +1289,12 @@ impl Config {
             }
             _ => tracing::debug!(key, ?value, "a setting that does not take this"),
         }
+    }
+
+    /// Whether this agent is among the active ones.
+    #[must_use]
+    pub fn is_agent_active(&self, agent: &str) -> bool {
+        !agent.is_empty() && self.agent.iter().any(|active| active == agent)
     }
 
     /// What this agent is to start one of its settings on, if the reader
@@ -1408,11 +1428,22 @@ impl Config {
 
 /// Where the file lives, or `None` on a system with nowhere to put it.
 ///
+/// `OBELUS_CONFIG` overrides the location when set and non-empty, so a reader
+/// can try another configuration file without touching their own. Otherwise
 /// `dirs` rather than `$HOME/.config` spelled out here: the answer differs
 /// per platform, and being wrong about it means writing a file the reader
 /// will never find.
 #[must_use]
 pub fn path() -> Option<PathBuf> {
+    path_with(std::env::var_os("OBELUS_CONFIG").as_deref())
+}
+
+/// Resolves the configuration file path, preferring a non-empty `overridden`
+/// value over the platform default.
+fn path_with(overridden: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if let Some(path) = overridden.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
     Some(dirs::config_dir()?.join("obelus").join("config.toml"))
 }
 
@@ -1974,10 +2005,22 @@ pub fn apply(config: &mut Config, table: &toml::Table, whose: Whose) -> Applied 
             config.role = word.to_string();
         }
     }
-    if let Some(word) = table.get("agent").and_then(toml::Value::as_str)
+    if let Some(written) = table.get("agent")
         && allowed("agent")
     {
-        config.agent = (!word.is_empty()).then(|| word.to_string());
+        let mut active = Vec::new();
+        match written {
+            toml::Value::String(word) if !word.is_empty() => active.push(word.clone()),
+            toml::Value::Array(items) => {
+                for word in items.iter().filter_map(toml::Value::as_str) {
+                    if !word.is_empty() && !active.iter().any(|seen| seen == word) {
+                        active.push(word.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        config.agent = active;
     }
     if let Some(keys) = table.get("keys").and_then(toml::Value::as_table)
         && allowed("keys")
@@ -2383,7 +2426,11 @@ fn lay(existing: &str, config: &Config, every: bool) -> String {
     put(
         "agent",
         config.agent != default.agent,
-        toml_edit::value(config.agent.clone().unwrap_or_default()),
+        match config.agent.as_slice() {
+            [] => toml_edit::value(""),
+            [one] => toml_edit::value(one.clone()),
+            many => toml_edit::value(many.iter().collect::<toml_edit::Array>()),
+        },
     );
     put(
         "chat",
@@ -3366,7 +3413,7 @@ mod tests {
             workflow: "none".to_string(),
             build_jobs: "all".to_string(),
             role: "soldier".to_string(),
-            agent: Some("claude-acp".to_string()),
+            agent: vec!["claude-acp".to_string(), "codex-acp".to_string()],
             keys_from: "mnemonic".to_string(),
             // A key moved and a key taken away: both are decisions, and
             // both have to survive the file or the reader makes them again
@@ -4186,5 +4233,48 @@ mod where_it_went_wrong {
         let at =
             obelus_text::span_of_bytes(text, &(text.find("= 1").expect("the equals")..text.len()));
         assert_eq!((at.line.get(), at.column.get()), (1, 3));
+    }
+
+    /// Active agents can be none, one (written as a string for compatibility
+    /// with older files), or several (written as an array without repeats).
+    ///
+    /// Deliberate break: reading only `as_str()` in `apply` drops the array
+    /// form and fails the second assertion; writing an array for a single
+    /// agent fails the compatibility check.
+    #[test]
+    fn active_agents_can_be_none_one_or_several() {
+        let one = from_toml("agent = \"claude-acp\"\n");
+        assert_eq!(one.agent, vec!["claude-acp"]);
+        assert!(one.is_agent_active("claude-acp"));
+        assert!(!one.is_agent_active("codex-acp"));
+        assert!(
+            over("", &one).contains("agent = \"claude-acp\""),
+            "one active agent should stay a string in the file"
+        );
+
+        let several = from_toml("agent = [\"claude-acp\", \"codex-acp\", \"claude-acp\", \"\"]\n");
+        assert_eq!(several.agent, vec!["claude-acp", "codex-acp"]);
+        let written = over("", &several);
+        let back = from_toml(&written);
+        assert_eq!(back.agent, vec!["claude-acp", "codex-acp"]);
+
+        let empty = from_toml("agent = []\n");
+        assert!(empty.agent.is_empty());
+        assert!(!over("agent = \"claude-acp\"\n", &empty).contains("agent"));
+    }
+
+    /// A non-empty `OBELUS_CONFIG` value overrides the default configuration
+    /// path, while an empty value falls back to the platform default.
+    ///
+    /// Deliberate break: ignoring `overridden` in `path_with` returned the
+    /// platform config path instead of the override.
+    #[test]
+    fn obelus_config_env_overrides_config_path() {
+        let custom = std::ffi::OsStr::new("/tmp/obelus-sandbox/config.toml");
+        assert_eq!(
+            path_with(Some(custom)),
+            Some(PathBuf::from("/tmp/obelus-sandbox/config.toml"))
+        );
+        assert_eq!(path_with(Some(std::ffi::OsStr::new(""))), path_with(None));
     }
 }

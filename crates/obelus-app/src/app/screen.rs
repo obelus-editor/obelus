@@ -17,8 +17,8 @@ impl Screen for App {
     fn agent_settings(&self) -> &[acp::Setting] {
         App::agent_settings(self)
     }
-    fn agent_offering(&self) -> Option<obelus_component::settings::Offering> {
-        App::agent_offering(self)
+    fn agent_offerings(&self) -> Vec<obelus_component::settings::Offering> {
+        App::agent_offerings(self)
     }
     fn called(&self, key: &str, word: &str) -> Option<std::borrow::Cow<'static, str>> {
         App::called(self, key, word)

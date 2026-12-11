@@ -300,6 +300,31 @@ fn conversation_row(
     }
 }
 
+/// What the reader asked to start, waiting on which active agent to use.
+#[derive(Clone, Debug)]
+pub(in crate::app) enum PendingAgent {
+    /// A fresh conversation, optionally carrying what the reader was on.
+    New {
+        /// Where the reader was, if anywhere.
+        brief: Option<crate::brief::Brief>,
+    },
+    /// A conversation about one of the project's notes.
+    Note(obelus_todo::NoteId),
+    /// A review of a pull request or an answer to an issue.
+    Topic(Topic),
+}
+
+impl PendingAgent {
+    /// The `ChatId` this pending conversation would claim, where it names one.
+    fn which(&self) -> Option<obelus_agent::chats::ChatId> {
+        match self {
+            Self::New { .. } => None,
+            Self::Note(id) => Some(obelus_agent::chats::ChatId::Note(id.clone())),
+            Self::Topic(topic) => topic.which(),
+        }
+    }
+}
+
 /// The list of conversations, while it is the list showing.
 ///
 /// Two halves of one thing: which agent each tab names, and what each row
@@ -316,20 +341,22 @@ pub(in crate::app) struct Conversing {
     rows: Vec<Listed>,
     /// Whether what Obelus wrote down about this project would not read.
     unreadable: bool,
-    /// What the agent in use said it keeps about this checkout, once it has
-    /// answered, and which agent that was.
+    /// What each active agent said it keeps about this checkout, once it has
+    /// answered, by its registry id.
     ///
     /// Asked each time the list opens and never kept past it: a
     /// conversation had in the agent's own program is written where no
     /// watcher of Obelus's is listening, so the only honest answer is a
     /// fresh one.
-    pub kept_by_the_agent: Option<(String, Vec<obelus_agent::acp::Listed>)>,
+    pub kept_by_the_agent: HashMap<String, Vec<obelus_agent::acp::Listed>>,
     /// What the reader was on when the list opened, each a row that starts
     /// a conversation with it.
     ///
     /// Seen as the list opens and not again: the reader is in the list, so
     /// nothing under it moves.
     briefs: Vec<Offered>,
+    /// What the reader asked to start, while the compact agent picker is up.
+    pub pending: Option<PendingAgent>,
 }
 
 /// One thing the list offers to start a conversation with.
@@ -358,6 +385,8 @@ impl Conversing {
 struct Listed {
     /// Which conversation, which is what a claim is taken on.
     which: obelus_agent::chats::ChatId,
+    /// Which agent this conversation belongs to, by its registry id.
+    agent: String,
     /// The agent's own name for it, which is what reopens it.
     session: String,
     /// Whether this Obelus already has it open, and where.
@@ -378,6 +407,78 @@ struct Listed {
 }
 
 impl App {
+    /// Opens the compact picker asking which of the active agents to start
+    /// `pending` with.
+    pub(in crate::app) fn open_agent_picker(&mut self, pending: PendingAgent) {
+        let active = self.active_agents();
+        let which = pending.which();
+        let remembered = which.as_ref().and_then(|_| {
+            obelus_agent::acp::sessions::read(
+                &self.working_directory,
+                self.config().conversation_days,
+            )
+            .remembered()
+        });
+        let now = std::time::SystemTime::now();
+        let icons = obelus_icons::enabled();
+        let items: Vec<PickerItem> = active
+            .iter()
+            .map(|id| {
+                let trailing = which
+                    .as_ref()
+                    .and_then(|which| remembered.as_ref()?.get(which, id, &self.working_directory))
+                    .and_then(|kept| kept.last)
+                    .map(|last| obelus_git::how_long_ago(last, now));
+                PickerItem {
+                    prose: false,
+                    marker: None,
+                    icon: icons.then(|| obelus_icons::for_agent(id)),
+                    label: self.agent_called(id),
+                    version: None,
+                    detail: None,
+                    trailing,
+                    changed: None,
+                    value: PickerValue::Agent(id.clone()),
+                    enabled: true,
+                    colours: None,
+                    status: None,
+                    depth: 0,
+                    opens: None,
+                    kind: None,
+                    tab: None,
+                    section: None,
+                }
+            })
+            .collect();
+        let mut picker = Picker::new(items, PickerLayout::Compact { rows: COMPACT_ROWS });
+        picker.before_typing(obelus_i18n::conversation::filter_agents());
+        picker.ask(obelus_i18n::conversation::choose_an_agent());
+        self.show_list(picker);
+        self.conversing.pending = Some(pending);
+    }
+
+    /// Runs the pending conversation creation with the chosen `agent`.
+    pub(in crate::app) fn finish_choosing_agent(&mut self, pending: PendingAgent, agent: String) {
+        match pending {
+            PendingAgent::New { brief } => self.new_conversation_with(Some(agent), brief),
+            PendingAgent::Note(note) => {
+                self.talk_about_with(&note, Some(agent));
+            }
+            PendingAgent::Topic(topic) => {
+                self.take_up_with(topic, Some(agent));
+            }
+        }
+    }
+
+    /// Whether a tab named `whose` belongs to an agent this window may talk to.
+    fn is_agent_tab_active(&self, whose: &str) -> bool {
+        if self.settled.config.agent.is_empty() {
+            whose.is_empty()
+        } else {
+            self.settled.config.is_agent_active(whose)
+        }
+    }
+
     /// Offers every conversation this project has had, by agent.
     pub(in crate::app) fn open_conversation_picker(&mut self) {
         // Whatever the table holds, including nothing, and including a
@@ -406,9 +507,9 @@ impl App {
         // that copy.
         self.kept.sessions_kept = Some(remembered.clone());
         // Which agents have said anything here, most recently talked to
-        // first -- and the one in use ahead of all of them, because that is
-        // the tab the reader lands on and the only one whose rows they can
-        // take up.
+        // first -- with active agents ahead of inactive ones, and the
+        // conversation currently on screen's agent first when the reader
+        // opened this list from inside one.
         let mut agents: Vec<String> = Vec::new();
         let mut when: HashMap<String, i64> = HashMap::new();
         for (_, agent, _, kept) in remembered.all() {
@@ -419,16 +520,34 @@ impl App {
                 agents.push(agent.to_string());
             }
         }
-        let in_use = self.settled.config.agent.clone().unwrap_or_default();
-        // And the one in use whether or not it has said anything here, because
-        // its tab is where a new conversation is started.
-        if !agents.contains(&in_use) {
-            agents.push(in_use.clone());
+        let active = self.settled.config.agent.clone();
+        if active.is_empty() {
+            if !agents.iter().any(String::is_empty) {
+                agents.push(String::new());
+            }
+        } else {
+            for agent in &active {
+                if !agents.contains(agent) {
+                    agents.push(agent.clone());
+                }
+            }
         }
+        let current_agent = self
+            .conversation()
+            .and_then(|talk| self.agent_of(talk))
+            .filter(|id| self.is_agent_tab_active(id));
         agents.sort_by_key(|agent| {
+            let is_active = self.is_agent_tab_active(agent);
+            let is_current = current_agent.as_deref() == Some(agent.as_str());
+            let order = active
+                .iter()
+                .position(|known| known == agent)
+                .unwrap_or(usize::MAX);
             (
-                *agent != in_use,
+                !is_current,
+                !is_active,
                 std::cmp::Reverse(when.get(agent).copied().unwrap_or(i64::MIN)),
+                order,
             )
         });
         let names: Vec<String> = agents.iter().map(|agent| self.tab_called(agent)).collect();
@@ -495,7 +614,26 @@ impl App {
         let conversing = std::mem::take(&mut self.conversing);
         self.show_list(picker);
         self.conversing = conversing;
-        self.ask_what_the_agent_keeps();
+        if let Some(first) = self.conversing.agents.first().cloned() {
+            self.ask_what_the_agent_keeps(&first);
+        }
+        // Any other active agent already running can also be asked for free.
+        let running: Vec<String> = self
+            .agent
+            .talkers
+            .iter()
+            .filter(|(id, talker)| {
+                !talker.has_exited()
+                    && self.is_agent_tab_active(id)
+                    && self.conversing.agents.first().map(String::as_str) != Some(id.as_str())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in running {
+            if let Some(talker) = self.agent.talkers.get(&id) {
+                talker.list();
+            }
+        }
     }
 
     /// What the reader is on, as things a conversation can be started
@@ -557,13 +695,17 @@ impl App {
     fn brief_said(
         &self,
         offered: &Offered,
+        whose: &str,
         held: &std::collections::BTreeMap<obelus_agent::chats::ChatId, Option<std::path::PathBuf>>,
     ) -> Said {
         let (open, elsewhere) = match &offered.brief {
             crate::brief::Brief::Note { id, .. } => {
                 let which = obelus_agent::chats::ChatId::Note(id.clone());
-                let open = self.conversation_open(&which);
-                (open, open.is_none() && held.contains_key(&which))
+                let (open, other_agent) = self.conversation_open_for(&which, whose, false);
+                (
+                    open,
+                    other_agent || (open.is_none() && held.contains_key(&which)),
+                )
             }
             crate::brief::Brief::Place(_) => (None, false),
         };
@@ -577,43 +719,36 @@ impl App {
         }
     }
 
-    /// Asks the agent in use which conversations it keeps about this
-    /// checkout, for the rows Obelus wrote nothing down about: the ones had
-    /// in the agent's own program, in a terminal, before Obelus was open.
+    /// Asks `agent` which conversations it keeps about this checkout, for the
+    /// rows Obelus wrote nothing down about: the ones had in the agent's own
+    /// program, in a terminal, before Obelus was open.
     ///
-    /// Started for it where it is installed and has not been started yet,
-    /// because taking one of these up is what this list is for and that
-    /// starts it anyway -- and the rows it answers with are the reason a
-    /// reader opens the list having talked to the agent somewhere else. But
-    /// not one that has stopped: that is started again by talking to it,
-    /// and one that dies as it starts would otherwise die again at every
-    /// opening of a list, saying so into whatever conversation is showing.
-    ///
-    /// One that cannot be asked is asked nothing (`Ask::List`), and nor is
-    /// one running that is not the agent in use: its answer would be about
-    /// a tab the reader cannot take anything up from.
-    fn ask_what_the_agent_keeps(&mut self) {
-        let in_use = self.settled.config.agent.clone().unwrap_or_default();
-        if in_use.is_empty() {
+    /// Started for it where it is active and installed and has not been
+    /// started yet, because taking one of these up is what this list is for
+    /// and that starts it anyway. But not one that has stopped: that is
+    /// started again by talking to it, and one that dies as it starts would
+    /// otherwise die again at every opening of a list.
+    fn ask_what_the_agent_keeps(&mut self, agent: &str) {
+        if agent.is_empty() || !self.settled.config.is_agent_active(agent) {
             return;
         }
-        if self.agent.talker.is_none() {
-            if !self.the_chosen_agent_is_installed() {
+        if !self.agent.talkers.contains_key(agent) {
+            if !self.agent_is_installed(agent) {
                 return;
             }
-            self.start_agent();
+            self.start_agent_by_id(agent);
         }
         if let Some(talker) = self
             .agent
-            .talker
-            .as_ref()
-            .filter(|talker| talker.id() == in_use && !talker.has_exited())
+            .talkers
+            .get(agent)
+            .filter(|talker| !talker.has_exited())
         {
             talker.list();
         }
     }
 
-    /// Puts what the agent said it keeps into the list, where the list is
+    /// Puts what `agent` said it keeps into the list, where the list is
     /// still up to take it.
     ///
     /// The rows were a snapshot and this moves them, which is what a list
@@ -621,21 +756,17 @@ impl App {
     /// way a name arriving keeps them.
     pub(in crate::app) fn hear_what_the_agent_keeps(
         &mut self,
+        agent: String,
         sessions: Vec<obelus_agent::acp::Listed>,
     ) {
-        let Some(agent) = self
-            .agent
-            .talker
-            .as_ref()
-            .map(|talker| talker.id().to_string())
-        else {
-            return;
-        };
         if self.conversing.agents.is_empty() || self.picker.is_none() {
             return;
         }
-        self.conversing.kept_by_the_agent = Some((agent, sessions));
-        self.relist_keeping_the_reader();
+        let showing = self.conversing.agents.get(self.tab_showing()) == Some(&agent);
+        self.conversing.kept_by_the_agent.insert(agent, sessions);
+        if showing {
+            self.relist_keeping_the_reader();
+        }
     }
 
     /// Fills the list again for the tab the reader has walked onto.
@@ -643,6 +774,13 @@ impl App {
         let Some(tab) = self.picker.as_ref().map(Picker::tab) else {
             return;
         };
+        let whose = self.conversing.agents.get(tab).cloned().unwrap_or_default();
+        if !whose.is_empty()
+            && self.settled.config.is_agent_active(&whose)
+            && !self.conversing.kept_by_the_agent.contains_key(&whose)
+        {
+            self.ask_what_the_agent_keeps(&whose);
+        }
         // Read with the rows rather than beside them, so that what is said
         // over the list and the rows under it come from one reading: two
         // readings of a file another window writes can disagree.
@@ -724,9 +862,9 @@ impl App {
     /// anything about, and a list holding only the new row would tell the
     /// reader it is.
     fn say_whose_conversations(&self, picker: &mut Picker, tab: usize) {
-        let in_use = self.settled.config.agent.clone().unwrap_or_default();
         let whose = self.conversing.agents.get(tab).cloned().unwrap_or_default();
-        let said = match whose == in_use {
+        let active = self.is_agent_tab_active(&whose);
+        let said = match active {
             true if self.conversing.unreadable => {
                 obelus_i18n::conversation::history_unreadable().to_string()
             }
@@ -734,10 +872,17 @@ impl App {
                 obelus_i18n::conversation::only_in_its_checkout().to_string()
             }
             true => String::new(),
-            false if in_use.is_empty() => {
+            false if self.settled.config.agent.is_empty() => {
                 obelus_i18n::conversation::only_by_its_agent_and_none_chosen().to_string()
             }
-            false => obelus_i18n::conversation::only_by_its_agent(self.agent_called(&in_use)),
+            false if self.settled.config.agent.len() == 1 => {
+                obelus_i18n::conversation::only_by_its_agent(
+                    self.agent_called(&self.settled.config.agent[0]),
+                )
+            }
+            false => {
+                obelus_i18n::conversation::only_by_its_agent_not_active(self.agent_called(&whose))
+            }
         };
         picker.about(&said);
     }
@@ -753,10 +898,9 @@ impl App {
         let Some(whose) = self.conversing.agents.get(tab).cloned() else {
             return Vec::new();
         };
-        let mine = self.settled.config.agent.as_deref().unwrap_or_default() == whose;
-        // Only on the tab of the agent in use, because that is who a new
-        // conversation would be with. Starting one from another agent's tab
-        // would be changing agents, which is a setting.
+        let mine = self.is_agent_tab_active(&whose);
+        // On every active agent's tab, because that is who a new conversation
+        // from this tab will be started with.
         let fresh = mine.then(|| PickerItem {
             prose: false,
             marker: Some(fresh()),
@@ -775,7 +919,11 @@ impl App {
             tab: None,
             // Above the runs and in none of them: it is not a day's.
             section: None,
-            value: PickerValue::Command(obelus_command::Command::ConversationNew),
+            value: if whose.is_empty() {
+                PickerValue::Command(obelus_command::Command::ConversationNew)
+            } else {
+                PickerValue::NewConversationFor(whose.clone())
+            },
         });
         // Under it, one for each thing the reader was on, and on the same
         // tab for the same reason. Under rather than over: `f4` and enter
@@ -809,7 +957,9 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter(|_| mine)
-                    .map(|(at, offered)| briefed_row(at, offered, self.brief_said(offered, &held))),
+                    .map(|(at, offered)| {
+                        briefed_row(at, offered, self.brief_said(offered, &whose, &held))
+                    }),
             )
             .collect();
         // Three answers and not two, because a table Obelus cannot read is
@@ -834,8 +984,10 @@ impl App {
             .filter(|(_, agent, _, _)| *agent == whose)
             .map(|(which, _, tree, kept)| {
                 let there = (tree != self.working_directory).then_some(tree);
-                let open = self.conversation_open_here(which, there.is_some());
-                let elsewhere = there.is_none() && open.is_none() && held.contains_key(which);
+                let (open, other_agent) =
+                    self.conversation_open_for(which, &whose, there.is_some());
+                let elsewhere = there.is_none()
+                    && (other_agent || (open.is_none() && held.contains_key(which)));
                 // What the agent called it, then what the note says, then
                 // nothing anybody wrote: a conversation an agent never
                 // titled and no note names has only the fact that it
@@ -903,6 +1055,7 @@ impl App {
                     kept.last,
                     Listed {
                         which: which.clone(),
+                        agent: whose.clone(),
                         session: kept.session.clone(),
                         open,
                         there: there.is_some(),
@@ -959,12 +1112,7 @@ impl App {
         today: &jiff::civil::Date,
         zone: &jiff::tz::TimeZone,
     ) -> Vec<(Option<i64>, Listed, PickerItem)> {
-        let Some((_, sessions)) = self
-            .conversing
-            .kept_by_the_agent
-            .as_ref()
-            .filter(|(agent, _)| agent == whose)
-        else {
+        let Some(sessions) = self.conversing.kept_by_the_agent.get(whose) else {
             return Vec::new();
         };
         let days = i64::try_from(self.config().conversation_days).unwrap_or(i64::MAX);
@@ -986,7 +1134,7 @@ impl App {
             })
             .filter_map(|listed| {
                 let which = obelus_agent::chats::ChatId::Loose(listed.session.clone());
-                let open = match self.conversation_here_holding(&listed.session) {
+                let open = match self.conversation_here_holding(whose, &listed.session) {
                     Some((at, held)) if held.as_ref() == Some(&which) => Some(at),
                     Some(_) => return None,
                     None => None,
@@ -1011,6 +1159,7 @@ impl App {
                     listed.last,
                     Listed {
                         which,
+                        agent: whose.to_string(),
                         session: listed.session.clone(),
                         open,
                         there: false,
@@ -1023,8 +1172,8 @@ impl App {
             .collect()
     }
 
-    /// The conversation open in this Obelus that has this session, or is
-    /// asking for it, and what it is about.
+    /// The conversation open in this Obelus that has this session for `whose`,
+    /// or is asking for it, and what it is about.
     ///
     /// What it is about decides what the agent's row for it is: one about
     /// no note *is* that row, open here, and is not written down until
@@ -1034,6 +1183,7 @@ impl App {
     /// for already, under the note.
     fn conversation_here_holding(
         &self,
+        whose: &str,
         session: &str,
     ) -> Option<(DocumentId, Option<obelus_agent::chats::ChatId>)> {
         self.documents
@@ -1041,10 +1191,11 @@ impl App {
             .enumerate()
             .filter_map(|(at, document)| Some((at, document.as_ref()?.chat()?)))
             .find(|(_, talk)| {
-                [talk.session.as_ref(), talk.asked_for.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|held| held.0.as_ref() == session)
+                self.agent_of(talk).as_deref() == Some(whose)
+                    && [talk.session.as_ref(), talk.asked_for.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|held| held.0.as_ref() == session)
             })
             .map(|(at, talk)| (DocumentId::new(at), talk.which()))
     }
@@ -1087,15 +1238,22 @@ impl App {
         // Worked out before the list is borrowed to change, because both
         // halves are this application's.
         let held = self.held_now();
-        let in_use = self.settled.config.agent.clone().unwrap_or_default();
-        let mine = self.conversing.agents.get(self.tab_showing()) == Some(&in_use);
+        let whose = self
+            .conversing
+            .agents
+            .get(self.tab_showing())
+            .cloned()
+            .unwrap_or_default();
+        let mine = self.is_agent_tab_active(&whose);
         let said: Vec<Said> = self
             .conversing
             .rows
             .iter()
             .map(|listed| {
-                let open = self.conversation_open_here(&listed.which, listed.there);
-                let elsewhere = !listed.there && open.is_none() && held.contains_key(&listed.which);
+                let (open, other_agent) =
+                    self.conversation_open_for(&listed.which, &listed.agent, listed.there);
+                let elsewhere = !listed.there
+                    && (other_agent || (open.is_none() && held.contains_key(&listed.which)));
                 Said {
                     marker: self.listed_mark(open, elsewhere),
                     enabled: mine && !listed.there && !elsewhere,
@@ -1114,7 +1272,7 @@ impl App {
             .conversing
             .briefs
             .iter()
-            .map(|offered| self.brief_said(offered, held))
+            .map(|offered| self.brief_said(offered, &whose, held))
             .collect();
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -1130,17 +1288,29 @@ impl App {
         });
     }
 
-    /// Where this Obelus has a row's conversation open, which for a row from
-    /// another checkout is nowhere: what is open here about the same note is
-    /// this checkout's own conversation about it.
-    fn conversation_open_here(
+    /// Where this Obelus has a row's conversation open for `whose`, and
+    /// whether this Obelus already has that same `which` open under a
+    /// different agent (one open conversation per note/PR/issue at a time).
+    fn conversation_open_for(
         &self,
         which: &obelus_agent::chats::ChatId,
+        whose: &str,
         there: bool,
-    ) -> Option<DocumentId> {
-        match there {
-            true => None,
-            false => self.conversation_open(which),
+    ) -> (Option<DocumentId>, bool) {
+        if there {
+            return (None, false);
+        }
+        let Some(id) = self.conversation_open(which) else {
+            return (None, false);
+        };
+        let same = whose.is_empty()
+            || self
+                .document(id)
+                .and_then(Document::chat)
+                .is_some_and(|talk| self.agent_of(talk).as_deref() == Some(whose));
+        match same {
+            true => (Some(id), false),
+            false => (None, true),
         }
     }
 
@@ -1167,6 +1337,15 @@ impl App {
             true => obelus_i18n::chat::no_agent().to_string(),
             false => self.agent_called(agent),
         }
+    }
+
+    /// Which agent tab the list of conversations is currently showing, if any.
+    pub(in crate::app) fn conversation_tab_agent(&self) -> Option<String> {
+        self.conversing
+            .agents
+            .get(self.tab_showing())
+            .filter(|id| !id.is_empty())
+            .cloned()
     }
 
     /// Which tab the list is showing, or the first where there is no list.
@@ -1409,6 +1588,11 @@ impl App {
             self.go_to_document(id);
             return true;
         }
+        // Only one open conversation per note / PR / issue at a time, even
+        // across different active agents in this same window.
+        if self.conversation_open(&listed.which).is_some() {
+            return false;
+        }
         let Some(claim) = obelus_agent::chats::claim(&self.working_directory, &listed.which) else {
             // Being refused is itself news, and the freshest there is: it
             // says somebody holds this one at this instant, which is more
@@ -1427,9 +1611,10 @@ impl App {
         // A conversation about nothing in particular as much as one about a
         // note: both are taken up with every word the agent was told, and
         // reading "told nothing" for one sent it all again.
-        let (told, introduced) = self.remembered_telling(&listed.which);
+        let (told, introduced) = self.remembered_telling(&listed.which, &listed.agent);
         let topic = Topic::of(&listed.which);
         let talk = crate::conversation::Conversation {
+            agent: (!listed.agent.is_empty()).then(|| listed.agent.clone()),
             told,
             introduced,
             topic,
@@ -1443,8 +1628,8 @@ impl App {
         // one of the two moments a session is asked for -- the other is
         // their first message. The agent is started for it, because there
         // is nothing to ask until there is one.
-        if self.agent.talker.is_none() {
-            self.start_agent();
+        if !listed.agent.is_empty() && !self.agent.talkers.contains_key(&listed.agent) {
+            self.start_agent_by_id(&listed.agent);
         }
         self.ask_for_a_session_called(Whose::One(at), Some(listed.session), listed.called);
         true

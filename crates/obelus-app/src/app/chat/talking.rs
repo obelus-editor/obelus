@@ -95,26 +95,113 @@ pub(in crate::app) enum Whose {
 }
 
 impl App {
+    /// The active agents this window may start a conversation with.
+    ///
+    /// What the settings name, or whatever fake agents a test attached with
+    /// [`App::talk_to`] when the settings name none.
+    pub(in crate::app) fn active_agents(&self) -> Vec<String> {
+        if !self.settled.config.agent.is_empty() {
+            return self.settled.config.agent.clone();
+        }
+        self.agent.talkers.keys().cloned().collect()
+    }
+
+    /// Which agent a conversation started without a reader at the screen
+    /// (from a remote chat) goes to: the first active one.
+    pub(in crate::app) fn default_agent(&self) -> Option<String> {
+        self.settled
+            .config
+            .agent
+            .first()
+            .cloned()
+            .or_else(|| self.agent.talkers.keys().next().cloned())
+    }
+
+    /// Which agent this conversation belongs to, by its registry id.
+    ///
+    /// Its own recorded agent where bound, or the sole running/configured
+    /// agent where a conversation was opened before one was attached.
+    pub(in crate::app) fn agent_of(
+        &self,
+        talk: &crate::conversation::Conversation,
+    ) -> Option<String> {
+        if let Some(id) = talk.agent.as_ref() {
+            return Some(id.clone());
+        }
+        if self.agent.talkers.len() == 1 {
+            return self.agent.talkers.keys().next().cloned();
+        }
+        if self.settled.config.agent.len() == 1 {
+            return self.settled.config.agent.first().cloned();
+        }
+        None
+    }
+
+    /// Which agent the conversation `whose` names belongs to.
+    pub(in crate::app) fn agent_of_whose(&self, whose: Whose) -> Option<String> {
+        self.talk(whose).and_then(|talk| self.agent_of(talk))
+    }
+
+    /// Whether a conversation belongs to `agent`.
+    fn talk_belongs_to(&self, talk: &crate::conversation::Conversation, agent: &str) -> bool {
+        self.agent_of(talk).as_deref() == Some(agent)
+    }
+
+    /// The running handle for a conversation, if its agent is running.
+    pub(in crate::app) fn talker_for(
+        &self,
+        talk: &crate::conversation::Conversation,
+    ) -> Option<&acp::Talk> {
+        let id = self.agent_of(talk)?;
+        self.agent.talkers.get(&id)
+    }
+
+    /// The running handle for the conversation currently on screen.
+    pub(in crate::app) fn talker_for_current(&self) -> Option<&acp::Talk> {
+        self.conversation().and_then(|talk| self.talker_for(talk))
+    }
+
+    /// The running handle for the conversation `whose` names.
+    fn talker_for_whose(&self, whose: Whose) -> Option<&acp::Talk> {
+        self.talk(whose).and_then(|talk| self.talker_for(talk))
+    }
+
+    /// Starts `id` if it is not running or has exited.
+    pub(in crate::app) fn ensure_agent_running(&mut self, id: &str) {
+        if self
+            .agent
+            .talkers
+            .get(id)
+            .is_none_or(obelus_agent::acp::Talk::has_exited)
+        {
+            self.stop_agent_by_id(id);
+            self.start_agent_by_id(id);
+        }
+    }
+
     /// Goes to a new conversation about nothing in particular.
     ///
     /// A document, so this switches to it the way any key that opens a file
     /// does: the list keeps it, closing it is the key that closes anything,
-    /// and what was said is still there when the reader comes back. It was a
-    /// flag over the editor, which is why escape used to close it and why
-    /// there was a second question -- "is it showing" -- beside the
-    /// conversation that answers it.
+    /// and what was said is still there when the reader comes back. When more
+    /// than one agent is active, a compact list asks which one first.
     ///
-    /// One already open with nothing said in it is that new conversation,
-    /// and is gone back to rather than joined by a second: a reader who
-    /// asks twice would otherwise collect empty pages in the list of what
-    /// is open, one per asking.
+    /// One already open with nothing said in it for the same agent is that new
+    /// conversation, and is gone back to rather than joined by a second: a
+    /// reader who asks twice would otherwise collect empty pages in the list
+    /// of what is open, one per asking.
     ///
     /// The session is not asked for here: the next frame asks for one for
     /// whichever conversation is on screen -- see
     /// [`App::settle_the_sessions`] -- because this is one of half a dozen
     /// ways onto one.
     pub fn new_conversation(&mut self) {
-        self.new_conversation_briefed(None);
+        let active = self.active_agents();
+        if active.len() > 1 {
+            self.open_agent_picker(crate::app::conversations::PendingAgent::New { brief: None });
+            return;
+        }
+        self.new_conversation_with(active.into_iter().next(), None);
     }
 
     /// Starts a conversation with what the reader was on when they asked
@@ -126,6 +213,17 @@ impl App {
     ///
     /// Whether it opened one: a note another Obelus has opens nothing.
     pub(in crate::app) fn begin_briefed(&mut self, brief: crate::brief::Brief) -> bool {
+        self.begin_briefed_with(None, brief)
+    }
+
+    /// The same, for a specific agent when the reader chose from that agent's
+    /// tab, or asking with a compact picker when several are active and none
+    /// was specified.
+    pub(in crate::app) fn begin_briefed_with(
+        &mut self,
+        agent: Option<String>,
+        brief: crate::brief::Brief,
+    ) -> bool {
         match brief {
             crate::brief::Brief::Note { id, .. } => {
                 // The notes are written down first, because leaving them
@@ -136,34 +234,53 @@ impl App {
                     let changes = notes.take_changes();
                     self.do_to_the_notes(changes);
                 }
-                self.talk_about(&id)
+                self.talk_about_with(&id, agent)
             }
             brief @ crate::brief::Brief::Place(_) => {
-                self.new_conversation_briefed(Some(brief));
+                match agent {
+                    Some(agent) => self.new_conversation_with(Some(agent), Some(brief)),
+                    None => {
+                        let active = self.active_agents();
+                        if active.len() > 1 {
+                            self.open_agent_picker(crate::app::conversations::PendingAgent::New {
+                                brief: Some(brief),
+                            });
+                        } else {
+                            self.new_conversation_with(active.into_iter().next(), Some(brief));
+                        }
+                    }
+                }
                 true
             }
         }
     }
 
-    /// A new conversation, or the blank one there already is, with this
-    /// brief or with none.
+    /// A new conversation for `agent`, or the blank one there already is for
+    /// that agent, with this brief or with none.
     ///
     /// The blank one's brief is replaced either way: it is what the reader
     /// asked for last, and a conversation started with nothing that went on
     /// telling the agent about a place would be telling it something the
     /// reader took back.
-    fn new_conversation_briefed(&mut self, brief: Option<crate::brief::Brief>) {
+    pub(in crate::app) fn new_conversation_with(
+        &mut self,
+        agent: Option<String>,
+        brief: Option<crate::brief::Brief>,
+    ) {
         // Whatever the reader had over the file is not what they asked for.
         self.make_room(Room::Region);
         let at = self.documents.iter().position(|document| {
             document
                 .as_ref()
                 .and_then(Document::chat)
-                .is_some_and(crate::conversation::Conversation::is_blank)
+                .is_some_and(|talk| talk.is_blank() && talk.agent == agent)
         });
         let at = at.unwrap_or_else(|| {
-            self.documents
-                .push(Some(crate::conversation::Conversation::default().into()));
+            let talk = crate::conversation::Conversation {
+                agent,
+                ..crate::conversation::Conversation::default()
+            };
+            self.documents.push(Some(talk.into()));
             self.documents.len() - 1
         });
         if let Some(talk) = self
@@ -182,26 +299,35 @@ impl App {
     /// before it has drawn anything. The tests about the opening itself
     /// draw the frame instead, and do not use this.
     pub fn open_a_session_for_test(&mut self) {
-        if self.agent.talker.is_none() {
-            self.start_agent();
+        if let Some(agent) = self.agent_of_whose(Whose::Whoever) {
+            if !self.agent.talkers.contains_key(&agent) {
+                self.start_agent_by_id(&agent);
+            }
+        } else if let Some(agent) = self.default_agent()
+            && !self.agent.talkers.contains_key(&agent)
+        {
+            self.start_agent_by_id(&agent);
         }
         // The same two lines the reader's first message runs, so that a
         // conversation about a note is taken up rather than replaced.
         let which = self.conversation().and_then(|talk| talk.topic.which());
+        let agent = self.agent_of_whose(Whose::Whoever);
         let had = which
             .as_ref()
-            .and_then(|which| self.remembered_session(which));
+            .zip(agent.as_deref())
+            .and_then(|(which, agent)| self.remembered_session(which, agent));
         self.ask_for_a_session(Whose::Whoever, had);
     }
 
-    /// Whether the running agent holds a conversation by this name, for a
+    /// Whether any running agent holds a conversation by this name, for a
     /// test about one Obelus should have let go.
     #[must_use]
     pub fn agent_holds_for_test(&self, session: &str) -> bool {
+        let session = acp::SessionId::new(session);
         self.agent
-            .talker
-            .as_ref()
-            .is_some_and(|talker| talker.holds(&acp::SessionId::new(session)))
+            .talkers
+            .values()
+            .any(|talker| talker.holds(&session))
     }
 
     /// Which conversation the one on screen is, by the agent's name for it.
@@ -224,36 +350,40 @@ impl App {
         self.documents.iter().flatten().count()
     }
 
-    /// Lets every conversation go, because the agent behind them has.
+    /// Lets every conversation belonging to `agent_id` go, because that agent
+    /// has been deactivated.
     ///
     /// A session is a name one agent gave to something, and an agent that
-    /// has been stopped -- or swapped for another -- can never be asked
-    /// about it again. What is left is the transcript, which is the
-    /// reader's, and a conversation that asks the next agent for a session
-    /// of its own the moment it is used.
+    /// has been stopped can never be asked about it again. What is left is the
+    /// transcript, which is the reader's, and a conversation that asks another
+    /// agent for a session of its own if one is later used.
     ///
     /// What each was told goes too: the next agent has been told nothing,
     /// so it is told everything the first time the reader says something.
     /// One repeated telling on the way past, rather than a silence that
     /// lasts.
-    pub(in crate::app) fn let_the_conversations_go(&mut self) {
+    pub(in crate::app) fn let_the_conversations_go_for(&mut self, agent_id: &str) {
         // Every page under the session it was had in, before the agent that
-        // had them goes: the next agent's are asked for by other names.
+        // had them goes: another agent's are asked for by other names.
         self.keep_every_page();
         for document in &mut self.documents {
             let Some(talk) = document.as_mut().and_then(Document::chat_mut) else {
                 continue;
             };
+            if talk.agent.as_deref() != Some(agent_id) {
+                continue;
+            }
             let had = talk.session.take().is_some()
                 || talk.asked_for.take().is_some()
                 || std::mem::take(&mut talk.opening);
+            talk.agent = None;
             talk.requested = None;
             talk.minted = false;
             // Another agent, and what it offers is its own to say.
             talk.said_not_offered.clear();
             // And asked again, the conversation on screen included: what
             // it had asked this showing it asked of an agent that has
-            // gone, and the one there now has not been asked anything --
+            // gone, and any one there now has not been asked anything --
             // so its settings and its `/` list were empty until the reader
             // typed.
             talk.asked_while_shown = false;
@@ -266,7 +396,16 @@ impl App {
         }
     }
 
-    /// Asks the active agent what it can be set to, for the settings page.
+    /// Asks every active installed agent what it can be set to, for the
+    /// settings page.
+    pub(in crate::app) fn ask_what_the_agents_offer(&mut self) {
+        let active = self.settled.config.agent.clone();
+        for id in active {
+            self.ask_what_the_agent_offers(&id);
+        }
+    }
+
+    /// Asks one active agent what it can be set to, for the settings page.
     ///
     /// On a conversation of its own, opened and let go on the other side
     /// of the connection: the reader's conversations are theirs, and one
@@ -282,61 +421,36 @@ impl App {
     /// Only an agent that is installed: one that is not cannot be started,
     /// and starting it would say so into whatever conversation happens to
     /// be behind the page.
-    pub(in crate::app) fn ask_what_the_agent_offers(&mut self) {
-        let Some(id) = self
-            .settled
-            .config
-            .agent
-            .clone()
-            .filter(|id| !id.is_empty())
-        else {
-            return;
-        };
-        if !self.the_chosen_agent_is_installed() {
+    pub(in crate::app) fn ask_what_the_agent_offers(&mut self, id: &str) {
+        if id.is_empty() || !self.agent_is_installed(id) {
             return;
         }
-        if self
-            .agent
-            .talker
-            .as_ref()
-            .is_none_or(obelus_agent::acp::Talk::has_exited)
-        {
-            self.stop_agent();
-            self.start_agent();
-        }
-        let Some(talker) = self
-            .agent
-            .talker
-            .as_mut()
-            .filter(|talker| talker.id() == id)
-        else {
+        self.ensure_agent_running(id);
+        let Some(talker) = self.agent.talkers.get_mut(id) else {
             return;
         };
         talker.offers();
-        self.agents.asking = Some(id);
+        self.agents.asking.insert(id.to_string());
     }
 
-    /// Whether the agent the settings name has an install to start.
-    pub(in crate::app) fn the_chosen_agent_is_installed(&self) -> bool {
-        self.settled
-            .config
-            .agent
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .is_some_and(|id| self.installed(id).is_some())
+    /// Whether this agent has an install to start.
+    pub(in crate::app) fn agent_is_installed(&self, id: &str) -> bool {
+        !id.is_empty() && self.installed(id).is_some()
     }
 
-    /// The same, of whichever agent is running, for a test that started
+    /// The same, of whichever agents are running, for a test that started
     /// one with `talk_to` rather than choosing and installing it.
     pub fn ask_what_the_agent_offers_for_test(&mut self) {
-        if let Some(talker) = self.agent.talker.as_mut() {
+        for (id, talker) in &mut self.agent.talkers {
             talker.offers();
-            self.agents.asking = Some(talker.id().to_string());
+            self.agents.asking.insert(id.clone());
         }
     }
 
     /// Goes to the conversation about one note, opening one if there is
-    /// none.
+    /// none, binding to `agent` when specified, or opening the compact agent
+    /// picker when several agents are active and no conversation about this
+    /// note is open yet.
     ///
     /// By the note's name rather than its place in the list, which is what
     /// the name is for: the list is read from the file every time it opens,
@@ -347,7 +461,11 @@ impl App {
     /// not about the agent -- it is this window saying the note's
     /// conversation is its own, and it has to be said before another window
     /// says it.
-    pub(in crate::app) fn talk_about(&mut self, note: &obelus_todo::NoteId) -> bool {
+    pub(in crate::app) fn talk_about_with(
+        &mut self,
+        note: &obelus_todo::NoteId,
+        agent: Option<String>,
+    ) -> bool {
         let wanted = Topic::Note(note.clone());
         let at = self.documents.iter().position(|document| {
             document
@@ -355,42 +473,74 @@ impl App {
                 .and_then(Document::chat)
                 .is_some_and(|talk| talk.topic == wanted)
         });
-        let at = match at {
-            Some(at) => at,
+        if let Some(at) = at {
+            // Only switch into the already-open conversation when the caller
+            // did not ask for a different agent: a note has at most one open
+            // conversation at a time, so asking to open it under another
+            // agent is refused.
+            if let Some(requested) = agent.as_deref()
+                && self
+                    .document(DocumentId::new(at))
+                    .and_then(Document::chat)
+                    .and_then(|talk| self.agent_of(talk))
+                    .as_deref()
+                    != Some(requested)
+            {
+                return false;
+            }
+            self.make_room(Room::Region);
+            self.go_to_document(DocumentId::new(at));
+            return true;
+        }
+        let which = obelus_agent::chats::ChatId::Note(note.clone());
+        let chosen = match agent {
+            Some(agent) => Some(agent),
             None => {
-                // Claimed before it is opened, and the claim is what
-                // decides: asking first and opening after would be two
-                // windows both finding it free in the same moment. Where
-                // another Obelus has it, nothing opens -- the row in the
-                // list already says so, and was built a moment before
-                // somebody else walked in.
-                let which = obelus_agent::chats::ChatId::Note(note.clone());
-                let Some(claim) = obelus_agent::chats::claim(&self.working_directory, &which)
-                else {
-                    // Nothing said, because the rows already say it: the
-                    // lock beside the note on its page, and the list it was
-                    // chosen from, which stays up and draws its row dim
-                    // under the lock. A note here would be a second answer
-                    // to a question the screen has answered.
-                    return false;
-                };
-                // What the note says, for the box: read as this opens,
-                // for the reason the notes page reads what it is drawn
-                // from as *it* opens. The watch that keeps it level is
-                // settled on the next frame.
-                self.reread_the_notes_kept();
-                let (told, introduced) = self.remembered_telling(&which);
-                let talk = crate::conversation::Conversation {
-                    told,
-                    introduced,
-                    topic: wanted,
-                    claim: Some(claim),
-                    ..crate::conversation::Conversation::default()
-                };
-                self.documents.push(Some(talk.into()));
-                self.documents.len() - 1
+                let active = self.active_agents();
+                if active.len() > 1 {
+                    // Check before popping the picker so a note another Obelus
+                    // holds stays refused without asking which agent.
+                    self.reread_who_holds_what();
+                    if self.held_now().contains_key(&which) {
+                        return false;
+                    }
+                    self.open_agent_picker(crate::app::conversations::PendingAgent::Note(
+                        note.clone(),
+                    ));
+                    return true;
+                }
+                active.into_iter().next()
             }
         };
+        // Claimed before it is opened, and the claim is what decides: asking
+        // first and opening after would be two windows both finding it free in
+        // the same moment. Where another Obelus has it, nothing opens -- the
+        // row in the list already says so, and was built a moment before
+        // somebody else walked in.
+        let Some(claim) = obelus_agent::chats::claim(&self.working_directory, &which) else {
+            // Nothing said, because the rows already say it: the lock beside
+            // the note on its page, and the list it was chosen from, which
+            // stays up and draws its row dim under the lock. A note here would
+            // be a second answer to a question the screen has answered.
+            return false;
+        };
+        // What the note says, for the box: read as this opens, for the reason
+        // the notes page reads what it is drawn from as *it* opens. The watch
+        // that keeps it level is settled on the next frame.
+        self.reread_the_notes_kept();
+        let (told, introduced) = chosen.as_deref().map_or((None, false), |agent| {
+            self.remembered_telling(&which, agent)
+        });
+        let talk = crate::conversation::Conversation {
+            agent: chosen,
+            told,
+            introduced,
+            topic: wanted,
+            claim: Some(claim),
+            ..crate::conversation::Conversation::default()
+        };
+        self.documents.push(Some(talk.into()));
+        let at = self.documents.len() - 1;
         // Room made only once there is somewhere to go: a refused claim
         // leaves the list it was chosen from up, saying why.
         self.make_room(Room::Region);
@@ -450,6 +600,14 @@ impl App {
         if let Some(talk) = self.talk_mut(whose) {
             talk.asked_while_shown = true;
         }
+        let Some(agent) = self.agent_of_whose(whose) else {
+            return;
+        };
+        if let Some(talk) = self.talk_mut(whose)
+            && talk.agent.is_none()
+        {
+            talk.agent = Some(agent.clone());
+        }
         // Started where it is not running, and again where it has stopped:
         // a conversation the reader has come to is one they are about to
         // talk in, which is what starting it again has always been for.
@@ -460,15 +618,15 @@ impl App {
         // when all they have done is look.
         if self
             .agent
-            .talker
-            .as_ref()
+            .talkers
+            .get(&agent)
             .is_none_or(obelus_agent::acp::Talk::has_exited)
         {
-            if !self.the_chosen_agent_is_installed() {
+            if !self.agent_is_installed(&agent) {
                 return;
             }
-            self.stop_agent();
-            self.start_agent();
+            self.stop_agent_by_id(&agent);
+            self.start_agent_by_id(&agent);
         }
         let which = self.talk(whose).and_then(|talk| talk.topic.which());
         // Taken rather than read: asked for once, the name is on its way,
@@ -480,7 +638,7 @@ impl App {
         let to_take_up = self.talk_mut(whose).and_then(|talk| talk.to_take_up.take());
         let had = which
             .as_ref()
-            .and_then(|which| self.remembered_session(which))
+            .and_then(|which| self.remembered_session(which, &agent))
             .or(to_take_up);
         self.ask_for_a_session(whose, had);
     }
@@ -519,25 +677,29 @@ impl App {
             if talk.topic == Topic::Loose {
                 talk.claim = None;
             }
-            going.push(session);
+            going.push((talk.agent.clone(), session));
         }
-        let Some(talker) = self.agent.talker.as_mut() else {
-            return;
-        };
-        for session in going {
-            tracing::info!(session = %session.0, "letting go of a conversation nothing was said in");
-            talker.let_go(&session);
+        for (agent, session) in going {
+            let talker = match agent.as_deref() {
+                Some(id) => self.agent.talkers.get_mut(id),
+                None if self.agent.talkers.len() == 1 => self.agent.talkers.values_mut().next(),
+                None => None,
+            };
+            if let Some(talker) = talker {
+                tracing::info!(session = %session.0, "letting go of a conversation nothing was said in");
+                talker.let_go(&session);
+            }
         }
     }
 
-    /// Forgets every session and every request for one, because the agent
-    /// that gave them has gone.
+    /// Forgets every session and every request for one belonging to
+    /// `agent_id`, because the agent that gave them has gone.
     ///
-    /// Not [`App::let_the_conversations_go`], which is about another agent
-    /// and says so in each: this is the same one, started again when a
-    /// conversation is next shown or spoken in, and a conversation about a
+    /// Not [`App::let_the_conversations_go_for`], which is about deactivating
+    /// an agent and says so in each: this is the same one, started again when
+    /// a conversation is next shown or spoken in, and a conversation about a
     /// note takes its own up again by the name written down.
-    fn forget_what_the_agent_held(&mut self) {
+    fn forget_what_the_agent_held(&mut self, agent_id: &str) {
         // Every page as the agent left it, the turn it died in included:
         // nothing else would keep that turn if the reader leaves without
         // saying another word.
@@ -546,6 +708,9 @@ impl App {
             let Some(talk) = document.as_mut().and_then(Document::chat_mut) else {
                 continue;
             };
+            if talk.agent.as_deref() != Some(agent_id) && talk.agent.is_some() {
+                continue;
+            }
             talk.session = None;
             talk.asked_for = None;
             talk.opening = false;
@@ -629,13 +794,20 @@ impl App {
         if let Some(talk) = self.talk_mut(whose) {
             talk.asked_while_shown = true;
         }
+        let Some(agent) = self.agent_of_whose(whose) else {
+            return;
+        };
+        if let Some(talk) = self.talk_mut(whose)
+            && talk.agent.is_none()
+        {
+            talk.agent = Some(agent.clone());
+        }
         let tools = self.tools_for(whose);
         // By the session rather than by the note, because a conversation
         // about no note is taken up too, and it is named by nothing else.
         let title = had
             .as_ref()
             .and_then(|session| {
-                let agent = self.agent.talker.as_ref()?.id();
                 self.sessions()?
                     .all()
                     .find(|(_, by, tree, kept)| {
@@ -644,13 +816,13 @@ impl App {
                     .and_then(|(_, _, _, kept)| kept.title.clone())
             })
             .or(called);
-        if self.agent.talker.is_none() {
+        if !self.agent.talkers.contains_key(&agent) {
             return;
         }
         match had {
             Some(session) => {
                 let own_page = self.bring_back_the_page(whose, &session);
-                let Some(talker) = self.agent.talker.as_mut() else {
+                let Some(talker) = self.agent.talkers.get_mut(&agent) else {
                     return;
                 };
                 let asking = talker.reopen(&session, title, tools, !own_page);
@@ -661,7 +833,7 @@ impl App {
                 }
             }
             None => {
-                let Some(talker) = self.agent.talker.as_mut() else {
+                let Some(talker) = self.agent.talkers.get_mut(&agent) else {
                     return;
                 };
                 let asking = talker.open(tools);
@@ -823,9 +995,12 @@ impl App {
     }
 
     /// The conversation Obelus had about this note, or this pull request,
-    /// with the agent that is running, if it wrote one down.
-    fn remembered_session(&self, which: &obelus_agent::chats::ChatId) -> Option<String> {
-        let agent = self.agent.talker.as_ref()?.id();
+    /// with `agent`, if it wrote one down.
+    fn remembered_session(
+        &self,
+        which: &obelus_agent::chats::ChatId,
+        agent: &str,
+    ) -> Option<String> {
         // Looking one up, so remembering none is an answer this can live
         // with: the cost of it is the conversation being started again.
         Some(
@@ -836,30 +1011,18 @@ impl App {
         )
     }
 
-    /// What the agent has already been told, in a conversation Obelus wrote
+    /// What `agent` has already been told, in a conversation Obelus wrote
     /// down.
     ///
     /// Both halves together, because they are read at one moment for one
     /// purpose -- filling in a conversation that is being picked up where
     /// it was left -- and asking the file twice for two fields of one row
     /// is two answers that can disagree.
-    ///
-    /// Of the agent the conversation will be had with, which is the chosen
-    /// one where none is running yet. Asked only of a running one, the
-    /// first conversation taken up in a window found no agent, read
-    /// "told nothing", and sent an agent that was taking up the whole of
-    /// that conversation who it is talking to all over again.
     pub(in crate::app) fn remembered_telling(
         &self,
         which: &obelus_agent::chats::ChatId,
+        agent: &str,
     ) -> (Option<String>, bool) {
-        let agent = match self.agent.talker.as_ref() {
-            Some(talker) => Some(talker.id()),
-            None => self.settled.config.agent.as_deref(),
-        };
-        let Some(agent) = agent else {
-            return (None, false);
-        };
         self.sessions()
             .and_then(|kept| kept.get(which, agent, &self.working_directory))
             .map_or((None, false), |kept| (kept.told.clone(), kept.introduced))
@@ -978,7 +1141,7 @@ impl App {
             return Vec::new();
         };
         let kept = self.sessions();
-        let agent = self.settled.config.agent.clone().unwrap_or_default();
+        let active = self.active_agents();
         notes
             .todo()
             .notes
@@ -1008,21 +1171,18 @@ impl App {
                 // the list of open documents asks about the same
                 // conversation.
                 if open.is_some_and(|talk| {
-                    self.agent.talker.as_ref().is_some_and(|talker| {
+                    self.talker_for(talk).is_some_and(|talker| {
                         talker.is_thinking(talk.session.as_ref(), talk.requested)
                     })
                 }) {
                     return Talked::Working;
                 }
-                let written = !agent.is_empty()
-                    && kept.is_some_and(|kept| {
-                        kept.get(
-                            &obelus_agent::chats::ChatId::Note(note.id.clone()),
-                            &agent,
-                            &self.working_directory,
-                        )
-                        .is_some()
-                    });
+                let which = obelus_agent::chats::ChatId::Note(note.id.clone());
+                let written = kept.is_some_and(|kept| {
+                    active
+                        .iter()
+                        .any(|agent| kept.get(&which, agent, &self.working_directory).is_some())
+                });
                 match open.is_some() || written {
                     true => Talked::Yes,
                     false => Talked::Not,
@@ -1032,25 +1192,17 @@ impl App {
     }
 
     /// Forgets the conversation written down against one note, or one pull
-    /// request.
+    /// request, for `agent`.
     ///
     /// For the one case where Obelus knows there is nothing to come back
     /// to: the agent was asked for it by name and said it has no such
     /// thing. Left in the file, that name is asked for again on the next
     /// start and refused again, and the note goes on saying there is a
     /// conversation in it.
-    fn forget_the_conversation(&mut self, which: &obelus_agent::chats::ChatId) {
-        let Some(agent) = self
-            .agent
-            .talker
-            .as_ref()
-            .map(|talker| talker.id().to_string())
-        else {
-            return;
-        };
+    fn forget_the_conversation(&mut self, which: &obelus_agent::chats::ChatId, agent: &str) {
         let here = self.working_directory.clone();
         self.change_the_sessions(|kept| {
-            kept.forget(which, &agent, &here);
+            kept.forget(which, agent, &here);
         });
     }
 
@@ -1101,15 +1253,9 @@ impl App {
     /// conversations is a second thing asking, whose whole subject is the
     /// ones a reader would otherwise have no way back to.
     pub(in crate::app) fn remember_the_conversations(&mut self) {
-        let Some(agent) = self
-            .agent
-            .talker
-            .as_ref()
-            .map(|talker| talker.id().to_string())
-        else {
+        if self.agent.talkers.is_empty() {
             return;
-        };
-        let talker = self.agent.talker.as_ref();
+        }
         // Now, for every one being written: what orders the list of
         // conversations and what each row of it says about itself. Taken
         // once rather than per conversation, so that two written in one
@@ -1118,6 +1264,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs() as i64);
         let mine: Vec<(
+            String,
             obelus_agent::chats::ChatId,
             obelus_agent::acp::sessions::Kept,
         )> = self
@@ -1128,6 +1275,8 @@ impl App {
             .filter_map(|talk| {
                 let session = talk.session.as_ref()?;
                 let which = talk.which()?;
+                let agent = self.agent_of(talk)?;
+                let talker = self.agent.talkers.get(&agent)?;
                 // Nothing said in it yet, so there is nothing to come
                 // back to -- and writing it down would take the place of
                 // a conversation there *is* something to come back to.
@@ -1151,12 +1300,11 @@ impl App {
                     return None;
                 }
                 Some((
+                    agent,
                     which,
                     obelus_agent::acp::sessions::Kept {
                         session: session.0.to_string(),
-                        title: talker
-                            .and_then(|talker| talker.title(Some(session)))
-                            .map(str::to_string),
+                        title: talker.title(Some(session)).map(str::to_string),
                         told: talk.told.clone(),
                         introduced: talk.introduced,
                         last: Some(now),
@@ -1171,7 +1319,7 @@ impl App {
         // take the conversation up in and no other.
         let here = self.working_directory.clone();
         self.change_the_sessions(|kept| {
-            for (which, what) in mine {
+            for (agent, which, what) in mine {
                 kept.put(&which, &agent, &here, what);
             }
         });
@@ -1422,41 +1570,41 @@ impl App {
     /// something.
     #[must_use]
     pub fn talking(&self) -> Talking {
-        let Some(talker) = self.agent.talker.as_ref() else {
-            return match self.settled.config.agent.as_deref() {
-                None | Some("") => Talking::Nobody,
-                Some(_) => Talking::Idle,
+        let Some(talk) = self.conversation() else {
+            // With no conversation being read there is no session for the
+            // questions below to be about: an agent that is up and being asked
+            // nothing is ready.
+            if self
+                .agent
+                .talkers
+                .values()
+                .any(|talker| !talker.has_exited())
+            {
+                return Talking::Ready;
+            }
+            if !self.agent.talkers.is_empty() {
+                return Talking::Gone;
+            }
+            return match self.settled.config.agent.is_empty() {
+                true => Talking::Nobody,
+                false => Talking::Idle,
             };
+        };
+        let Some(agent) = self.agent_of(talk) else {
+            return Talking::Nobody;
+        };
+        let Some(talker) = self.agent.talkers.get(&agent) else {
+            return Talking::Idle;
         };
         if talker.has_exited() {
             return Talking::Gone;
         }
-        // With no conversation being read there is no session for the two
-        // questions below to be about, and they answered anyway: `None` is
-        // not a session the agent has, so `is_started` said no and this
-        // said "starting..." for as long as an agent was up.
-        //
-        // Nobody ever saw it -- the row that says it lives in a
-        // transcript, and there is no transcript here. The ticker did: a
-        // frame asks whether anything is moving, "starting..." is a word
-        // with a turning mark beside it, and so Obelus woke twelve times a
-        // second behind every file, every list and the notes, for a turn
-        // that was not running. An agent that is up and being asked
-        // nothing is ready, which is what this now says.
-        if self.conversation().is_none() {
-            return Talking::Ready;
-        }
-        let held = self.session_now();
-        let session = held.as_ref();
-        let requested = self.conversation().and_then(|talk| talk.requested);
-        if talker.is_thinking(session, requested) {
+        let session = talk.session.as_ref();
+        if talker.is_thinking(session, talk.requested) {
             Talking::Thinking
         } else if talker.is_started(session) {
             Talking::Ready
-        } else if self
-            .conversation()
-            .is_some_and(|talk| talk.opening || talk.asked_for.is_some())
-        {
+        } else if talk.opening || talk.asked_for.is_some() {
             Talking::Starting
         } else {
             // Nothing has been asked for: the frame that would ask has not
@@ -1477,9 +1625,26 @@ impl App {
     /// header that changes under the reader.
     #[must_use]
     pub fn agent_name(&self) -> Option<&str> {
-        let chosen = match self.settled.config.agent.as_deref() {
-            None | Some("") => None,
-            Some(id) => Some(id),
+        let chosen: Option<&str> = if let Some(talk) = self.conversation() {
+            talk.agent
+                .as_deref()
+                .or_else(|| {
+                    (self.agent.talkers.len() == 1)
+                        .then(|| self.agent.talkers.keys().next().map(String::as_str))
+                        .flatten()
+                })
+                .or_else(|| {
+                    (self.settled.config.agent.len() == 1)
+                        .then(|| self.settled.config.agent.first().map(String::as_str))
+                        .flatten()
+                })
+        } else {
+            self.settled
+                .config
+                .agent
+                .first()
+                .map(String::as_str)
+                .or_else(|| self.agent.talkers.keys().next().map(String::as_str))
         };
         // The registry's name rather than its id, which is the same word as
         // the agent's own title for most of them: a header reading
@@ -1492,9 +1657,8 @@ impl App {
                 .find(|agent| agent.id == id)
                 .map_or(id, |agent| agent.name.as_str())
         });
-        self.agent
-            .talker
-            .as_ref()
+        chosen
+            .and_then(|id| self.agent.talkers.get(id))
             .and_then(acp::Talk::info)
             .or(listed)
     }
@@ -1531,9 +1695,7 @@ impl App {
     /// The commands it says it takes.
     #[must_use]
     pub fn agent_orders(&self) -> &[acp::Order] {
-        self.agent
-            .talker
-            .as_ref()
+        self.talker_for_current()
             .map_or(&[], |talker| talker.orders(self.session_now().as_ref()))
     }
 
@@ -1542,9 +1704,7 @@ impl App {
     /// asked the way `step_mode` asks it.
     pub(in crate::app) fn agent_has_modes(&self) -> bool {
         let session = self.session_now();
-        self.agent
-            .talker
-            .as_ref()
+        self.talker_for_current()
             .and_then(|talker| talker.mode(session.as_ref()))
             .is_some_and(|mode| mode.values.len() > 1)
     }
@@ -1552,7 +1712,10 @@ impl App {
     /// Moves to the agent's next way of working.
     pub(in crate::app) fn step_agent_mode(&mut self) {
         let session = self.session_now();
-        let Some(talker) = self.agent.talker.as_mut() else {
+        let Some(agent) = self.agent_of_whose(Whose::Whoever) else {
+            return;
+        };
+        let Some(talker) = self.agent.talkers.get_mut(&agent) else {
             return;
         };
         talker.step_mode(session.as_ref());
@@ -1562,9 +1725,7 @@ impl App {
     /// said -- and what it has cost, where it counts that too.
     #[must_use]
     pub fn agent_usage(&self) -> Option<&acp::Usage> {
-        self.agent
-            .talker
-            .as_ref()?
+        self.talker_for_current()?
             .usage(self.session_now().as_ref())
     }
 
@@ -1578,9 +1739,7 @@ impl App {
     #[must_use]
     pub fn agent_settings(&self) -> &[acp::Setting] {
         let session = self.session_now();
-        self.agent
-            .talker
-            .as_ref()
+        self.talker_for_current()
             .map_or(&[] as &[acp::Setting], |talker| {
                 talker.settings(session.as_ref())
             })
@@ -1596,7 +1755,7 @@ impl App {
     #[must_use]
     pub fn background_tasks(&self) -> Option<(usize, usize)> {
         let session = self.session_now();
-        let board = self.agent.talker.as_ref()?.tasks(session.as_ref())?;
+        let board = self.talker_for_current()?.tasks(session.as_ref())?;
         let running = board.running();
         let finished = board.listed().len() - running;
         (running + finished > 0).then_some((running, finished))
@@ -1621,7 +1780,7 @@ impl App {
     /// opens what that work has written; the list's own key stops one.
     pub(in crate::app) fn open_background_tasks(&mut self) {
         let session = self.session_now();
-        let Some(talker) = self.agent.talker.as_ref() else {
+        let Some(talker) = self.talker_for_current() else {
             return;
         };
         let Some(board) = talker.tasks(session.as_ref()) else {
@@ -1655,9 +1814,7 @@ impl App {
     pub(in crate::app) fn open_background_output(&mut self, id: &str) {
         let session = self.session_now();
         let output = self
-            .agent
-            .talker
-            .as_ref()
+            .talker_for_current()
             .and_then(|talker| talker.tasks(session.as_ref()))
             .and_then(|board| board.find(id))
             .map(|task| task.output.clone());
@@ -1693,7 +1850,9 @@ impl App {
             return true;
         };
         let session = self.session_now();
-        if let Some(talker) = self.agent.talker.as_mut() {
+        if let Some(agent) = self.agent_of_whose(Whose::Whoever)
+            && let Some(talker) = self.agent.talkers.get_mut(&agent)
+        {
             talker.stop_task(session.as_ref(), &id);
         }
         self.refresh_background_tasks();
@@ -1705,7 +1864,7 @@ impl App {
     /// whenever the agent says one has moved on.
     fn refresh_background_tasks(&mut self) {
         let session = self.session_now();
-        let Some(talker) = self.agent.talker.as_ref() else {
+        let Some(talker) = self.talker_for_current() else {
             return;
         };
         let Some(board) = talker.tasks(session.as_ref()) else {
@@ -1732,16 +1891,17 @@ impl App {
     fn hear_of_background_work(&mut self, whose: Whose, news: &obelus_agent::acp::tasks::News) {
         let session = self.talk_mut(whose).and_then(|talk| talk.session.clone());
         let call = self
-            .agent
-            .talker
-            .as_ref()
+            .talker_for_whose(whose)
             .and_then(|talker| talker.tasks(session.as_ref()))
             .and_then(|board| board.find(news.id()))
             .and_then(|task| task.call.clone());
         if let Some(call) = call {
             self.say_what_the_work_came_to(whose, &call);
         }
-        if session.is_some() && session == self.session_now() {
+        if session.is_some()
+            && session == self.session_now()
+            && self.agent_of_whose(whose) == self.agent_of_whose(Whose::Whoever)
+        {
             self.refresh_background_tasks();
         }
     }
@@ -1755,9 +1915,7 @@ impl App {
     fn say_what_the_work_came_to(&mut self, whose: Whose, call: &str) {
         let session = self.talk_mut(whose).and_then(|talk| talk.session.clone());
         let said = self
-            .agent
-            .talker
-            .as_ref()
+            .talker_for_whose(whose)
             .and_then(|talker| talker.tasks(session.as_ref()))
             .and_then(|board| board.started_by(call))
             .map(|task| {
@@ -1770,11 +1928,13 @@ impl App {
         }
     }
 
-    /// Every row in every conversation still saying its work goes on, ended:
-    /// nothing is left that will say otherwise.
-    fn background_work_ended_everywhere(&mut self) {
+    /// Every row in every conversation belonging to `agent_id` still saying
+    /// its work goes on, ended: nothing is left that will say otherwise.
+    fn background_work_ended_for(&mut self, agent_id: &str) {
         for document in self.documents.iter_mut().flatten() {
-            if let Some(talk) = Document::chat_mut(document) {
+            if let Some(talk) = Document::chat_mut(document)
+                && (talk.agent.as_deref() == Some(agent_id) || talk.agent.is_none())
+            {
                 talk.chat.background_ended_everywhere();
             }
         }
@@ -1782,6 +1942,7 @@ impl App {
             .picker
             .as_ref()
             .is_some_and(|picker| picker.listing_tasks().is_some())
+            && self.agent_of_whose(Whose::Whoever).as_deref() == Some(agent_id)
         {
             self.leave(Layer::Picker);
         }
@@ -1854,9 +2015,7 @@ impl App {
     pub(in crate::app) fn flip_agent_setting(&mut self, id: &str) {
         let session = self.session_now();
         let Some(other) = self
-            .agent
-            .talker
-            .as_ref()
+            .talker_for_current()
             .and_then(|talker| talker.setting(session.as_ref(), id))
             .map(|setting| match setting.current == "on" {
                 true => "off",
@@ -1871,7 +2030,10 @@ impl App {
     /// Asks for one of them to be put on one of its values.
     pub(in crate::app) fn set_agent_setting(&mut self, setting: &str, value: &str) {
         let session = self.session_now();
-        let Some(talker) = self.agent.talker.as_mut() else {
+        let Some(agent) = self.agent_of_whose(Whose::Whoever) else {
+            return;
+        };
+        let Some(talker) = self.agent.talkers.get_mut(&agent) else {
             return;
         };
         let Some(known) = talker.setting(session.as_ref(), setting) else {
@@ -1894,8 +2056,8 @@ impl App {
     /// Any session's, and whatever it is set to: the page draws what the
     /// agent offers and what the reader chose, and never reads which value
     /// some conversation was left on.
-    fn hear_what_the_agent_offers(&mut self, session: &acp::SessionId) {
-        let Some(talker) = self.agent.talker.as_ref() else {
+    fn hear_what_the_agent_offers(&mut self, agent: &str, session: &acp::SessionId) {
+        let Some(talker) = self.agent.talkers.get(agent) else {
             return;
         };
         let settings = talker.settings(Some(session));
@@ -1904,7 +2066,9 @@ impl App {
         if settings.is_empty() {
             return;
         }
-        self.agents.offers = Some((talker.id().to_string(), settings.to_vec()));
+        self.agents
+            .offers
+            .insert(agent.to_string(), settings.to_vec());
     }
 
     /// Puts a conversation on what the reader said conversations start on.
@@ -1920,33 +2084,34 @@ impl App {
     /// choice the agent no longer offers, but a reader in a conversation is
     /// not looking at that page, and the row showing something other than
     /// what they chose is a question with no answer on screen.
-    fn start_the_session_on_what_was_chosen(&mut self, session: &acp::SessionId) {
+    fn start_the_session_on_what_was_chosen(&mut self, agent: &str, session: &acp::SessionId) {
         // The running agent's own name again: what the reader said is
         // written down under the agent it was said about, and this
         // conversation belongs to whichever one is on the other end.
-        let (agent, settings) = match self.agent.talker.as_ref() {
-            Some(talker) => (
-                talker.id().to_string(),
-                talker.settings(Some(session)).to_vec(),
-            ),
+        let settings = match self.agent.talkers.get(agent) {
+            Some(talker) => talker.settings(Some(session)).to_vec(),
             None => return,
         };
         // What the reader has pinned for this agent.
-        let chosen = self.config().agent_defaults(&agent).clone();
+        let chosen = self.config().agent_defaults(agent).clone();
         if chosen.is_empty() {
             return;
         }
         let already = self
-            .conversation_at(|talk| talk.session.as_ref() == Some(session))
+            .conversation_at(|talk| {
+                self.talk_belongs_to(talk, agent) && talk.session.as_ref() == Some(session)
+            })
             .and_then(|at| self.documents.get(at))
             .and_then(Option::as_ref)
             .and_then(Document::chat)
             .map(|talk| talk.started_on.clone())
             .unwrap_or_default();
 
-        let name = self.agent_called(&agent);
+        let name = self.agent_called(agent);
         let said_already = self
-            .conversation_at(|talk| talk.session.as_ref() == Some(session))
+            .conversation_at(|talk| {
+                self.talk_belongs_to(talk, agent) && talk.session.as_ref() == Some(session)
+            })
             .and_then(|at| self.documents.get(at))
             .and_then(Option::as_ref)
             .and_then(Document::chat)
@@ -2002,7 +2167,7 @@ impl App {
                 continue;
             }
             let chosen = acp::Chosen::of(setting, value);
-            if let Some(talker) = self.agent.talker.as_mut() {
+            if let Some(talker) = self.agent.talkers.get_mut(agent) {
                 talker.set(Some(session), &setting.id, chosen);
             }
         }
@@ -2010,7 +2175,9 @@ impl App {
             return;
         }
         if let Some(talk) = self
-            .conversation_at(|talk| talk.session.as_ref() == Some(session))
+            .conversation_at(|talk| {
+                self.talk_belongs_to(talk, agent) && talk.session.as_ref() == Some(session)
+            })
             .and_then(|at| self.documents.get_mut(at))
             .and_then(Option::as_mut)
             .and_then(Document::chat_mut)
@@ -2119,21 +2286,15 @@ impl App {
         // was elsewhere and that they typed into before the frame that
         // asks for another: the process may be up already, and this one
         // still has no session.
-        if self
-            .agent
-            .talker
-            .as_ref()
-            .is_none_or(obelus_agent::acp::Talk::has_exited)
+        let Some(agent) = self.agent_of_whose(whose) else {
+            return;
+        };
+        if let Some(talk) = self.talk_mut(whose)
+            && talk.agent.is_none()
         {
-            // The session went with the process that held it, and every
-            // conversation was told so when it went -- see
-            // `forget_what_the_agent_held` -- so this one asks for its own
-            // again below: the one written down against its note where
-            // there is one, which is how a conversation survives the agent
-            // dying under it.
-            self.stop_agent();
-            self.start_agent();
+            talk.agent = Some(agent.clone());
         }
+        self.ensure_agent_running(&agent);
         // Asked whether or not the process was just started, and after
         // that block rather than inside it: a conversation with no session
         // and a running agent is what the key that opens one now leaves
@@ -2141,12 +2302,12 @@ impl App {
         // nobody had asked for.
         let had = topic
             .which()
-            .and_then(|which| self.remembered_session(&which));
+            .and_then(|which| self.remembered_session(&which, &agent));
         self.ask_for_a_session(whose, had);
         let session = self.talk(whose).and_then(|talk| talk.session.clone());
         let asking = self.talk(whose).and_then(|talk| talk.requested);
-        let Some(talker) = self.agent.talker.as_mut() else {
-            // `start_agent` has already said why in the transcript.
+        let Some(talker) = self.agent.talkers.get_mut(&agent) else {
+            // `start_agent_by_id` has already said why in the transcript.
             return;
         };
         // Held until the session opens, which is the ordinary case for the
@@ -2367,46 +2528,46 @@ impl App {
         };
         talk.chat.stop_the_calls();
         let session = talk.session.clone();
-        let Some(talker) = self.agent.talker.as_mut() else {
+        let Some(agent) = self.agent_of_whose(Whose::One(id)) else {
+            return;
+        };
+        let Some(talker) = self.agent.talkers.get_mut(&agent) else {
             return;
         };
         talker.interrupt(session.as_ref());
     }
 
-    /// Stops the agent, if one is running.
-    pub(in crate::app) fn stop_agent(&mut self) {
-        if let Some(mut talker) = self.agent.talker.take() {
+    /// Stops one agent, if it is running.
+    pub(in crate::app) fn stop_agent_by_id(&mut self, id: &str) {
+        if let Some(mut talker) = self.agent.talkers.remove(id) {
             talker.shutdown();
         }
-        self.forget_the_question();
+        self.forget_the_question_for(id);
     }
 
-    /// Drops whatever the agent was waiting on an answer to.
+    /// Drops whatever `agent_id` was waiting on an answer to.
     ///
     /// Dropped rather than answered: there is no longer anything to answer,
     /// and dropping the channel is what tells the other side so. The card
     /// goes with them, because a question on screen that nobody is waiting
     /// for is a question the reader would answer into nothing.
     ///
-    /// In every conversation rather than the one being read. One agent is
-    /// behind all of them, and both callers put that agent down -- one
-    /// because the reader said so, one because it died -- so every question
-    /// it had asked stops being a question at the same moment. Clearing
-    /// only the one on screen left the rest holding a card nobody was
-    /// waiting for, and wearing the mark the list of open documents puts on
-    /// a conversation with a question in it: a reader sent across the list
-    /// to answer something that had already stopped being asked.
+    /// In every conversation belonging to `agent_id` rather than only the one
+    /// being read, while leaving any other active agent's questions untouched.
     ///
     /// And says so where there was one, because otherwise the question
     /// leaves nothing behind at all -- the card gone, the mark gone, and no
     /// reason on the page for either. Which is the whole of what a reader
     /// who was somewhere else would have to go on.
-    fn forget_the_question(&mut self) {
+    fn forget_the_question_for(&mut self, agent_id: &str) {
         let mut forgotten = Vec::new();
         for (at, document) in self.documents.iter_mut().enumerate() {
             let Some(talk) = document.as_mut().and_then(Document::chat_mut) else {
                 continue;
             };
+            if talk.agent.as_deref() != Some(agent_id) && talk.agent.is_some() {
+                continue;
+            }
             // The card rather than the channels: it is what the reader
             // could see, so it is what their page has to account for.
             let asked = talk.card.is_some();
@@ -3045,9 +3206,11 @@ impl App {
     /// Takes the sign-in's card down wherever it is up, because the reader
     /// is in: every conversation that was waiting is being asked again,
     /// and a card left in one would ask them to sign in twice.
-    pub(in crate::app) fn signed_in_everywhere(&mut self) {
+    pub(in crate::app) fn signed_in_for(&mut self, agent_id: &str) {
         for document in self.documents.iter_mut().flatten() {
-            if let Some(talk) = Document::chat_mut(document) {
+            if let Some(talk) = Document::chat_mut(document)
+                && (talk.agent.as_deref() == Some(agent_id) || talk.agent.is_none())
+            {
                 talk.sign_in_next = None;
                 if talk.signing_in.take().is_some() {
                     talk.card = None;
@@ -3288,7 +3451,7 @@ impl App {
             talk.sign_in_next = Some(why);
             return;
         }
-        let Some(talker) = self.agent.talker.as_ref() else {
+        let Some(talker) = self.talker_for_whose(whose) else {
             return;
         };
         let logins = talker.logins().to_vec();
@@ -3357,18 +3520,17 @@ impl App {
             talk.signing_in = None;
         }
         let login = chosen.and_then(|id| {
-            self.agent
-                .talker
-                .as_ref()?
+            self.talker_for_whose(whose)?
                 .logins()
                 .iter()
                 .find(|login| login.id == id)
                 .cloned()
         });
-        let (Some(login), Some(connection)) =
-            (login, self.agent.talker.as_ref().map(acp::Talk::connection))
-        else {
-            if let Some(talker) = self.agent.talker.as_ref() {
+        let (Some(login), Some(connection)) = (
+            login,
+            self.talker_for_whose(whose).map(acp::Talk::connection),
+        ) else {
+            if let Some(talker) = self.talker_for_whose(whose) {
                 talker.give_up_signing_in();
             }
             self.in_talk(whose, |chat| {
@@ -3390,9 +3552,7 @@ impl App {
                 // a proxy the agent goes through and the sign-in does not.
                 // First, so that what the agent asks for has the last word.
                 let env = self
-                    .agent
-                    .talker
-                    .as_ref()
+                    .talker_for_whose(whose)
                     .map(|talker| self.config().agent_environment(talker.id()))
                     .into_iter()
                     .flatten()
@@ -3416,7 +3576,7 @@ impl App {
                 );
             }
             acp::How::Asked => {
-                if let Some(talker) = self.agent.talker.as_ref() {
+                if let Some(talker) = self.talker_for_whose(whose) {
                     talker.sign_in(&login.id);
                 }
             }
@@ -3823,7 +3983,7 @@ impl App {
     /// nothing on screen saying so. What is left going to whoever is here
     /// -- a file to read or write, a command to run -- puts nothing on a
     /// page.
-    fn whose(&self, incoming: &acp::Incoming) -> Option<Whose> {
+    fn whose_for(&self, agent: &str, incoming: &acp::Incoming) -> Option<Whose> {
         let named = match incoming {
             acp::Incoming::Update { session, .. }
             | acp::Incoming::Ended { session, .. }
@@ -3837,7 +3997,7 @@ impl App {
             // A sign-in asked for while a conversation was opening names
             // the request rather than a session, and is routed by it
             // before this is reached; one the agent did itself names
-            // nothing, and is said wherever the reader is.
+            // nothing, and is said in that agent's conversation.
             acp::Incoming::SignIn { session: None, .. }
             | acp::Incoming::SignedIn
             | acp::Incoming::Started { .. }
@@ -3868,25 +4028,31 @@ impl App {
             | acp::Incoming::Forget { .. } => None,
         };
         let Some(session) = named else {
-            return Some(Whose::Whoever);
+            return Some(self.whoever_for(agent));
         };
         // The one that has it, or the one that asked for it by name and
-        // has not been told yet. Both are the same conversation: a
-        // conversation asks for a session it had before, and the moment
-        // the agent answers it owns that name.
-        //
-        // The second is not a nicety. An agent replaying a conversation
-        // sends the words as notifications while it is still answering
-        // the request that asked for them, so they arrive *before* the
-        // answer that says which conversation the name belongs to. On the
-        // name alone there was nothing here that had it, and the whole
-        // replay went on the floor -- a conversation taken up again with
-        // every word of it dropped on the way in, which from a reader's
-        // side is indistinguishable from not having been taken up at all.
+        // has not been told yet -- scoped to `agent`, because two agents can
+        // hand out the same session id.
         self.conversation_at(|talk| {
-            talk.session.as_ref() == Some(session) || talk.asked_for.as_ref() == Some(session)
+            self.talk_belongs_to(talk, agent)
+                && (talk.session.as_ref() == Some(session)
+                    || talk.asked_for.as_ref() == Some(session))
         })
         .map(|at| Whose::One(DocumentId::new(at)))
+    }
+
+    /// Which conversation an unsessioned message from `agent` goes to: the
+    /// one on screen if it belongs to `agent`, otherwise the first open
+    /// conversation of `agent`.
+    fn whoever_for(&self, agent: &str) -> Whose {
+        if self
+            .conversation()
+            .is_some_and(|talk| self.talk_belongs_to(talk, agent))
+        {
+            return Whose::Whoever;
+        }
+        self.conversation_at(|talk| self.talk_belongs_to(talk, agent))
+            .map_or(Whose::Whoever, |at| Whose::One(DocumentId::new(at)))
     }
 
     /// Where the first conversation this is true of sits among the
@@ -3968,9 +4134,7 @@ impl App {
     /// Whether a conversation is in the middle of a turn.
     pub(in crate::app) fn in_a_turn(&self, whose: Whose) -> bool {
         self.talk(whose).is_some_and(|talk| {
-            self.agent
-                .talker
-                .as_ref()
+            self.talker_for(talk)
                 .is_some_and(|talker| talker.is_thinking(talk.session.as_ref(), talk.requested))
         })
     }
@@ -4160,9 +4324,18 @@ impl App {
         }
     }
 
-    /// Takes one message from the agent.
+    /// Takes one untagged message from an agent, for tests that inject
+    /// `Event::Acp` directly without a connection number.
     pub(in crate::app) fn on_acp(&mut self, incoming: acp::Incoming) {
-        let Some(talker) = self.agent.talker.as_mut() else {
+        let Some(agent) = self.agent.talkers.keys().next().cloned() else {
+            return;
+        };
+        self.on_acp_from(&agent, incoming);
+    }
+
+    /// Takes one message from `agent`.
+    pub(in crate::app) fn on_acp_from(&mut self, agent: &str, incoming: acp::Incoming) {
+        let Some(talker) = self.agent.talkers.get_mut(agent) else {
             return;
         };
         // What the protocol needs of it is dealt with in there -- the
@@ -4181,7 +4354,9 @@ impl App {
         // the conversation is about, because the words that told it the
         // first time went with the session.
         if let acp::Incoming::Lost { session, why } = &incoming {
-            let at = self.conversation_at(|talk| talk.asked_for.as_ref() == Some(session));
+            let at = self.conversation_at(|talk| {
+                self.talk_belongs_to(talk, agent) && talk.asked_for.as_ref() == Some(session)
+            });
             // And the name goes with it. The agent has said it has no
             // such conversation, which is as certain as this gets, and a
             // name left in the file is one Obelus asks for again on the
@@ -4214,7 +4389,7 @@ impl App {
                 talk.page_outlived_its_session();
             }
             if let Some(which) = which {
-                self.forget_the_conversation(&which);
+                self.forget_the_conversation(&which, agent);
             }
             return;
         }
@@ -4232,9 +4407,15 @@ impl App {
             ..
         } = &incoming
         {
-            let at = asking
-                .and_then(|asking| self.conversation_at(|talk| talk.requested == Some(asking)));
-            let whose = at.map_or(Whose::Whoever, |at| Whose::One(DocumentId::new(at)));
+            let at = asking.and_then(|asking| {
+                self.conversation_at(|talk| {
+                    self.talk_belongs_to(talk, agent) && talk.requested == Some(asking)
+                })
+            });
+            let whose = at.map_or_else(
+                || self.whoever_for(agent),
+                |at| Whose::One(DocumentId::new(at)),
+            );
             self.ask_to_sign_in(whose, why.clone());
             return;
         }
@@ -4243,26 +4424,17 @@ impl App {
         } = &incoming
         {
             let session = session.clone();
-            // The one whose request this answers, by its number -- two of
-            // them starting at once is the ordinary case now that opening a
-            // conversation asks for its session, and told apart by nothing
-            // the first answer went to whichever was first in the list.
-            // Then the one that asked for this name, and only then the
-            // first that has none, for an answer nothing numbered.
-            //
-            // Only an answer nothing numbered falls back that far. One whose
-            // number nobody holds is about a conversation that has gone --
-            // closed before its session came -- and the first with none was
-            // a conversation waiting on a request of its own, which it then
-            // lost.
+            // The one whose request this answers, by its number -- scoped to
+            // `agent` because each connection numbers its requests from 1.
             let asked = match asking {
                 Some(asking) => {
-                    let Some(at) = self.conversation_at(|talk| talk.requested == Some(*asking))
-                    else {
+                    let Some(at) = self.conversation_at(|talk| {
+                        self.talk_belongs_to(talk, agent) && talk.requested == Some(*asking)
+                    }) else {
                         // Asked for by a conversation that has gone, and
                         // nobody's now: let go on the agent's side as well,
                         // the way one the reader left without a word is.
-                        if let Some(talker) = self.agent.talker.as_mut() {
+                        if let Some(talker) = self.agent.talkers.get_mut(agent) {
                             talker.let_go(&session);
                         }
                         return;
@@ -4270,10 +4442,15 @@ impl App {
                     Some(at)
                 }
                 None => self
-                    .conversation_at(|talk| talk.asked_for.as_ref() == Some(&session))
+                    .conversation_at(|talk| {
+                        self.talk_belongs_to(talk, agent)
+                            && talk.asked_for.as_ref() == Some(&session)
+                    })
                     .or_else(|| {
                         self.conversation_at(|talk| {
-                            talk.session.is_none() && talk.asked_for.is_none()
+                            self.talk_belongs_to(talk, agent)
+                                && talk.session.is_none()
+                                && talk.asked_for.is_none()
                         })
                     }),
             };
@@ -4292,6 +4469,7 @@ impl App {
                     .and_then(Document::chat_mut)
             });
             if let Some(talk) = mine {
+                talk.agent = Some(agent.to_string());
                 talk.asked_for = None;
                 talk.opening = false;
                 talk.requested = None;
@@ -4335,25 +4513,22 @@ impl App {
             // has already asked this one for is written down on the
             // conversation, and a note written before there is one to
             // write it on is a question asked twice.
-            self.hear_what_the_agent_offers(&session);
-            self.start_the_session_on_what_was_chosen(&session);
+            self.hear_what_the_agent_offers(agent, &session);
+            self.start_the_session_on_what_was_chosen(agent, &session);
             return;
         }
         // What came back from asking on a conversation of Obelus's own.
         // It names none, because by the time it arrives there is none.
         if let acp::Incoming::Offers { offers, .. } = &incoming {
-            // For the agent that answered, which is the one running. Empty
-            // included: the answer to `session/new` is the whole of what it
-            // offers, and nothing is an answer -- not the silence of an
-            // agent that would not say.
-            if let Some(talker) = self.agent.talker.as_ref() {
-                self.agents.offers = Some((talker.id().to_string(), offers.clone()));
-            }
-            self.agents.asking = None;
+            // For the agent that answered. Empty included: the answer to
+            // `session/new` is the whole of what it offers, and nothing is an
+            // answer -- not the silence of an agent that would not say.
+            self.agents.offers.insert(agent.to_string(), offers.clone());
+            self.agents.asking.remove(agent);
             return;
         }
         if let acp::Incoming::Listed(sessions) = incoming {
-            self.hear_what_the_agent_keeps(sessions);
+            self.hear_what_the_agent_keeps(agent.to_string(), sessions);
             return;
         }
         // And again whenever the agent says what it offers, which is the
@@ -4364,27 +4539,29 @@ impl App {
             update: acp::Update::Settings(_),
         } = &incoming
         {
-            // Only for a session a conversation holds. The one opened to
-            // ask what the agent offers can say so before the answer that
-            // names it arrives, and before that answer nothing knows it is
-            // not a real one -- so this asks the conversations rather
-            // than the connection. A real session that says it this early
-            // loses nothing: `Started` does both of these itself.
+            // Only for a session a conversation of this agent holds. The one
+            // opened to ask what the agent offers can say so before the answer
+            // that names it arrives, and before that answer nothing knows it
+            // is not a real one -- so this asks the conversations rather than
+            // the connection. A real session that says it this early loses
+            // nothing: `Started` does both of these itself.
             let session = session.clone();
             if self
-                .conversation_at(|talk| talk.session.as_ref() == Some(&session))
+                .conversation_at(|talk| {
+                    self.talk_belongs_to(talk, agent) && talk.session.as_ref() == Some(&session)
+                })
                 .is_none()
             {
                 return;
             }
-            self.hear_what_the_agent_offers(&session);
-            self.start_the_session_on_what_was_chosen(&session);
+            self.hear_what_the_agent_offers(agent, &session);
+            self.start_the_session_on_what_was_chosen(agent, &session);
             return;
         }
         // And everything else goes to the conversation it names, which is
         // a document rather than whatever is on screen: a reader who walks
         // off mid-turn comes back to the whole of it.
-        let Some(whose) = self.whose(&incoming) else {
+        let Some(whose) = self.whose_for(agent, &incoming) else {
             return;
         };
         // What was said, replayed to a conversation that has its page
@@ -4515,7 +4692,7 @@ impl App {
                 // the page says it has heard nothing rather than that it
                 // is still asking.
                 if what == acp::Doing::AskingWhatItOffers {
-                    self.agents.asking = None;
+                    self.agents.asking.remove(agent);
                 }
                 let said = match what {
                     acp::Doing::AskingWhatItOffers => {
@@ -4629,18 +4806,18 @@ impl App {
                 // Whatever it was waiting on goes with it. The handle
                 // stays, dead, because the view reads the state off it --
                 // and talking to it again is what starts the next one.
-                self.forget_the_question();
+                self.forget_the_question_for(agent);
                 // And every conversation's session, and every request for
                 // one: the process that knew those names has gone, and the
                 // next one numbers its requests afresh. Left, a conversation
                 // looked settled -- showing it asked for nothing -- and what
                 // was typed into it went to a name nobody on the other end
                 // had given.
-                self.forget_what_the_agent_held();
-                self.agents.asking = None;
+                self.forget_what_the_agent_held(agent);
+                self.agents.asking.remove(agent);
                 // Nothing is left to say what became of the work it had
                 // going, so no row goes on saying it goes on.
-                self.background_work_ended_everywhere();
+                self.background_work_ended_for(agent);
                 match why {
                     Some(why) => self.in_talk(whose, |chat| {
                         chat.note(&obelus_i18n::conversation::agent_stopped_because(why));
@@ -4668,12 +4845,13 @@ impl App {
             // stop any, and a list of it greys the key that asks.
             acp::Incoming::Tasks { heard, stoppable } => {
                 if !heard {
-                    self.background_work_ended_everywhere();
+                    self.background_work_ended_for(agent);
                 }
-                if let Some(picker) = self
-                    .picker
-                    .as_mut()
-                    .filter(|picker| picker.listing_tasks().is_some())
+                if self.agent_of_whose(Whose::Whoever).as_deref() == Some(agent)
+                    && let Some(picker) = self
+                        .picker
+                        .as_mut()
+                        .filter(|picker| picker.listing_tasks().is_some())
                 {
                     picker.lists_tasks(stoppable);
                 }
@@ -4685,7 +4863,7 @@ impl App {
             // on it is already being asked again.
             acp::Incoming::SignedIn => {
                 self.in_talk(whose, |chat| chat.note(obelus_i18n::app::signed_in()));
-                self.signed_in_everywhere();
+                self.signed_in_for(agent);
             }
         }
     }
@@ -4716,27 +4894,24 @@ impl App {
         // Nothing to fail here: the process is started on the thread, and
         // an agent that will not run says so as the conversation ending
         // with a reason -- which is the same path as one that dies later.
-        self.agent.talker = Some(acp::Talk::start(
+        let talker = acp::Talk::start(
             id,
             command,
             arguments,
             &environment,
             &self.working_directory,
             sender,
-        ));
+        );
+        if let Some(mut previous) = self.agent.talkers.insert(id.to_string(), talker) {
+            previous.shutdown();
+        }
     }
 
-    /// Starts the active agent, or says why it cannot.
-    pub(in crate::app) fn start_agent(&mut self) {
-        let Some(id) = self
-            .settled
-            .config
-            .agent
-            .clone()
-            .filter(|id| !id.is_empty())
-        else {
+    /// Starts one agent by its registry id, or says why it cannot.
+    pub(in crate::app) fn start_agent_by_id(&mut self, id: &str) {
+        if id.is_empty() {
             return;
-        };
+        }
         let Some(root) = self.agents_root() else {
             self.in_transcript(|chat| {
                 chat.note(obelus_i18n::conversation::nowhere_to_install());
@@ -4747,17 +4922,17 @@ impl App {
         // no install finished -- the reader removed it, or Obelus was shut
         // while one was running -- and the agents page is where that is
         // fixed, so that is where they are sent.
-        let Some(installed) = obelus_agent::installation(&id, &root) else {
+        let Some(installed) = obelus_agent::installation(id, &root) else {
             tracing::warn!(
                 id,
                 "No agent to talk to: nothing is installed under that name"
             );
             if let Some(talk) = self.conversation_mut() {
-                talk.chat.note(&obelus_i18n::conversation::install_it(&id));
+                talk.chat.note(&obelus_i18n::conversation::install_it(id));
             }
             return;
         };
-        self.talk_to(&id, &installed.command, &installed.arguments);
+        self.talk_to(id, &installed.command, &installed.arguments);
     }
 
     /// Puts the plan an agent asks leave to act on in a document of its

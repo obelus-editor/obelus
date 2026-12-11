@@ -11,12 +11,14 @@ pub(super) mod opening;
 pub(super) mod relaying;
 pub mod talking;
 
-/// The agent this window talks to: the connection, the tools Obelus offers it
-/// and where, the commands it is running, and the conversations waiting on it.
+/// The agents this window talks to: each running connection by its registry id,
+/// the tools Obelus offers them and where, the commands they are running, and
+/// who is waiting on those commands.
 #[derive(Debug, Default)]
 pub(in crate::app) struct Agent {
-    /// The agent Obelus is talking to, once something has needed it.
-    pub(in crate::app) talker: Option<obelus_agent::acp::Talk>,
+    /// The agents Obelus is talking to, keyed by their registry id, once
+    /// something has needed each one.
+    pub(in crate::app) talkers: std::collections::BTreeMap<String, obelus_agent::acp::Talk>,
     /// Where an agent reaches what Obelus offers it, if it could listen.
     ///
     /// Taken once per project and kept: every conversation is told an

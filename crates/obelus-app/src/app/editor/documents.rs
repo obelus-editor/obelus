@@ -123,17 +123,17 @@ impl App {
         }
         // Worked out before the list is borrowed to change, because both
         // halves are this application's.
-        let talker = self.agent.talker.as_ref();
-        let whose = self.whose_conversation();
-        let marks: Vec<(DocumentId, Option<(Marking, String)>)> = self
+        let marks: Vec<_> = self
             .documents
             .iter()
             .enumerate()
             .filter_map(|(index, document)| {
                 let talk = document.as_ref()?.chat()?;
+                let talker = self.talker_for(talk);
                 Some((
                     DocumentId::new(index),
                     Self::conversation_mark(talk, talker),
+                    self.whose_conversation(talk),
                 ))
             })
             .collect();
@@ -143,14 +143,14 @@ impl App {
         picker.remark(|value| match value {
             PickerValue::Document(id) => marks
                 .iter()
-                .find(|(whose, _)| whose == id)
+                .find(|(whose, _, _)| whose == id)
                 // Always choosable: every row of this list is something
                 // open, and going to it is what the list is for.
-                .map_or(Remark::Keep, |(_, mark)| {
+                .map_or(Remark::Keep, |(_, mark, trailing)| {
                     Remark::Now(obelus_component::picker::Said {
                         marker: mark.clone(),
                         enabled: true,
-                        trailing: whose.clone(),
+                        trailing: trailing.clone(),
                     })
                 }),
             _ => Remark::Keep,
@@ -159,17 +159,18 @@ impl App {
 
     /// Whose an open conversation is, at the end of its row.
     ///
-    /// By the name the conversation's header calls the agent, and through
+    /// By the name the conversation's header calls its agent, and through
     /// the same function, so the two cannot drift: the id is a word for the
     /// settings file. Asked again on every frame the list is up, because
     /// the agent's own name arrives with its handshake, which can be after
     /// the list opened.
-    fn whose_conversation(&self) -> Option<String> {
-        self.agent
-            .talker
-            .as_ref()
-            .and(self.agent_name())
-            .map(str::to_string)
+    fn whose_conversation(&self, talk: &crate::conversation::Conversation) -> Option<String> {
+        let talker = self.talker_for(talk);
+        if let Some(name) = talker.and_then(obelus_agent::acp::Talk::info) {
+            return Some(name.to_string());
+        }
+        let id = self.agent_of(talk)?;
+        Some(self.agent_called(&id))
     }
 
     /// One row for an open conversation.
@@ -208,7 +209,7 @@ impl App {
             detail: titled.and(about),
             // Whose conversation it is: two rows that differ in who is
             // answering are two rows a reader cannot otherwise tell apart.
-            trailing: self.whose_conversation(),
+            trailing: self.whose_conversation(talk),
             changed: None,
             value: PickerValue::Document(DocumentId::new(index)),
             enabled: true,
@@ -257,15 +258,13 @@ impl App {
     /// is not taken up until it is shown -- so until then its agent has
     /// said nothing about it, not even the name Obelus already has.
     fn conversation_title(&self, talk: &crate::conversation::Conversation) -> Option<String> {
-        let talker = self.agent.talker.as_ref();
+        let talker = self.talker_for(talk);
         if let Some(title) = talker.and_then(|talker| talker.title(talk.session.as_ref())) {
             return Some(title.to_string());
         }
-        // The agent in use where one has started, and the one the settings
-        // name where none has: the one a session is taken up with.
-        let agent = talker
-            .map(|talker| talker.id().to_string())
-            .or_else(|| self.settled.config.agent.clone())?;
+        // The conversation's own agent, or the sole active one where it has
+        // not been bound yet.
+        let agent = self.agent_of(talk)?;
         self.sessions()?
             .get(&talk.which()?, &agent, &self.working_directory)?
             .title
@@ -1059,14 +1058,15 @@ impl App {
             .filter_map(|id| Some((id.get(), self.document(id)?)));
 
         let statuses = &self.files.statuses;
-        let talker = self.agent.talker.as_ref();
         // A row's count, so having none is an answer this can live with.
         let notes = obelus_todo::read(&self.working_directory)
             .notes()
             .unwrap_or_default();
         open.map(|(index, document)| {
             let mut row = match document {
-                Document::Chat(talk) => self.conversation_row(index, talk, talker, &notes),
+                Document::Chat(talk) => {
+                    self.conversation_row(index, talk, self.talker_for(talk), &notes)
+                }
                 Document::File(buffer) => {
                     Self::file_row(index, buffer, statuses, &self.working_directory)
                 }

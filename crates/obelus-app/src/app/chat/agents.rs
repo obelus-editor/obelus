@@ -75,8 +75,8 @@ pub(in crate::app) struct Agents {
     /// Where installed agents live, for a test that would rather not use
     /// the reader's own data directory. `None` is that directory.
     pub root: Option<PathBuf>,
-    /// What one agent said it can be set to, the last time this Obelus
-    /// heard -- and which agent that was.
+    /// What each agent said it can be set to, the last time this Obelus heard,
+    /// by its registry id.
     ///
     /// Kept in memory for the life of the process and nowhere else. An
     /// agent's list is a fact about the agent as it is now: an update
@@ -85,7 +85,7 @@ pub(in crate::app) struct Agents {
     /// written down -- zed keeps none either, only what the reader chose,
     /// which stays in their settings file and is checked against the live
     /// list when a session opens. The settings page asks every time it
-    /// opens -- see [`App::ask_what_the_agent_offers`] -- and draws this
+    /// opens -- see [`App::ask_what_the_agents_offer`] -- and draws this
     /// while the answer is on its way, which is the first opening's wait
     /// paid once rather than on every visit. Every conversation that says
     /// what it offers brings it up to date, and installing that agent again
@@ -95,16 +95,13 @@ pub(in crate::app) struct Agents {
     /// needs the list with no conversation to hand. A conversation's row is
     /// its own session's, which it has from the frame it is shown on; for
     /// the second before that arrives the row is empty, which is true.
-    ///
-    /// The agent's id is kept with it so that a copy left over from
-    /// another agent is never handed out as this one's.
-    pub offers: Option<(String, Vec<obelus_agent::acp::Setting>)>,
-    /// The agent being asked what it can be set to, while it is.
+    pub offers: HashMap<String, Vec<obelus_agent::acp::Setting>>,
+    /// The agents currently being asked what they can be set to.
     ///
     /// What the settings page says in place of a list it does not have
     /// yet: "asking" is a different thing from "it has not said", and the
     /// second is what a reader sees when an agent would not answer.
-    pub asking: Option<String>,
+    pub asking: HashSet<String>,
 }
 
 impl App {
@@ -156,7 +153,7 @@ impl App {
                     // machine does not have is not something Obelus can
                     // talk to, and a card saying "active" over a button
                     // that offers to install it says two things at once.
-                    active: self.config().agent.as_deref() == Some(agent.id.as_str())
+                    active: self.config().is_agent_active(&agent.id)
                         && matches!(status, Status::Installed | Status::Outdated { .. }),
                     progress: self.agents.installing.get(&agent.id).copied(),
                     status,
@@ -166,25 +163,32 @@ impl App {
             .collect()
     }
 
-    /// What the active agent offers to be set, and what the reader has
+    /// What each active agent offers to be set, and what the reader has
     /// said each should start on.
     ///
     /// Built on demand from three places, for the reason the cards are:
-    /// which agent is active is a setting, what it offers is what it last
+    /// which agents are active is a setting, what each offers is what it last
     /// said (`Agents::offers`), and what the reader has chosen is another
     /// setting. A fourth copy kept level with all three is a fourth thing
     /// to get wrong.
     ///
-    /// `None` where no agent is active, which is the one case where the
+    /// Empty where no agent is active, which is the one case where the
     /// settings page has no group for one: a heading over nothing, on a
     /// machine where the reader has not chosen an agent, would be Obelus
     /// asking them to set something up for nobody.
     #[must_use]
-    pub fn agent_offering(&self) -> Option<Offering> {
-        let id = match self.config().agent.as_deref() {
-            None | Some("") => return None,
-            Some(id) => id,
-        };
+    pub fn agent_offerings(&self) -> Vec<Offering> {
+        self.config()
+            .agent
+            .iter()
+            .filter(|id| !id.is_empty())
+            .map(|id| self.offering_for(id))
+            .collect()
+    }
+
+    /// One active agent's offering, built from the registry, what it last
+    /// said it offers, and the reader's settings for it.
+    fn offering_for(&self, id: &str) -> Offering {
         // What it is called, which is the heading. The registry's name for
         // it where the registry has arrived, and its id until then: a
         // heading that appears as a name and turns into another name when
@@ -201,13 +205,8 @@ impl App {
         // heard is what an agent that would not answer leaves -- it would
         // not start, it wants signing in to first -- and is not the same
         // as an agent with nothing to be set.
-        let heard = self
-            .agents
-            .offers
-            .as_ref()
-            .filter(|(whose, _)| whose == id)
-            .map(|(_, offers)| offers.clone());
-        let asking = self.agents.asking.as_deref() == Some(id);
+        let heard = self.agents.offers.get(id).cloned();
+        let asking = self.agents.asking.contains(id);
         let (offers, silence) = match heard {
             Some(offers) if !offers.is_empty() => (offers, None),
             _ if asking => (
@@ -225,7 +224,8 @@ impl App {
                 Some(obelus_i18n::conversation::not_heard_what_it_offers(&name)),
             ),
         };
-        Some(Offering {
+        Offering {
+            id: id.to_string(),
             name,
             offers,
             chosen: self.config().agent_defaults(id).clone(),
@@ -236,13 +236,13 @@ impl App {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-        })
+        }
     }
 
     /// Hands the settings page a list, as though the agent had said it,
     /// for a test with no agent to ask.
     pub fn agent_offers_for_test(&mut self, agent: &str, offers: Vec<obelus_agent::acp::Setting>) {
-        self.agents.offers = Some((agent.to_string(), offers));
+        self.agents.offers.insert(agent.to_string(), offers);
     }
 
     /// Where Obelus keeps the agents it installs.
@@ -431,7 +431,7 @@ impl App {
         let themes = self.themes_on_the_page();
         // Built before the page is borrowed: it comes out of the
         // application, and the page is about to be held mutably.
-        let offering = self.agent_offering();
+        let offerings = self.agent_offerings();
         // The region the page is drawn into, not the editor it sits in --
         // see `App::settings_room`.
         let room = self.settings_room(editor_area);
@@ -448,7 +448,7 @@ impl App {
                 // tall as what it has to say -- so a dozen of them can be
                 // more than the screen, and the window is settled by height
                 // like the cards.
-                false => settings.settle_rows(room, offering.as_ref()),
+                false => settings.settle_rows(room, &offerings),
             }
         }
     }
@@ -622,14 +622,7 @@ impl App {
                 // What the version before this one offered is not what this
                 // one does: an update is exactly what the list goes stale
                 // over.
-                if self
-                    .agents
-                    .offers
-                    .as_ref()
-                    .is_some_and(|(whose, _)| *whose == id)
-                {
-                    self.agents.offers = None;
-                }
+                self.agents.offers.remove(&id);
                 // A conversation shown while there was nothing to start asks
                 // again: it had asked once this showing, of an agent that
                 // could not be started, and there is one to start now.
@@ -640,14 +633,14 @@ impl App {
                 }
                 // Installed and nothing else in use: the reader pressed the
                 // button, so this is the one they want.
-                if self.config().agent.is_none() {
+                if self.config().agent.is_empty() {
                     self.activate_agent(&id);
                 } else if self.settings.is_some()
-                    && self.config().agent.as_deref() == Some(&id)
+                    && self.config().is_agent_active(&id)
                     && self
                         .agent
-                        .talker
-                        .as_ref()
+                        .talkers
+                        .get(&id)
                         .is_none_or(obelus_agent::acp::Talk::has_exited)
                 {
                     // And the page asks the version just installed -- but
@@ -656,7 +649,7 @@ impl App {
                     // started again, and what it offers is exactly the
                     // list just thrown away; with none, what starts now is
                     // this one.
-                    self.ask_what_the_agent_offers();
+                    self.ask_what_the_agent_offers(&id);
                 }
             }
         }
@@ -698,10 +691,11 @@ impl App {
         }
     }
 
-    /// Makes an agent the one Obelus talks to.
+    /// Adds an agent to the ones Obelus may talk to.
     ///
-    /// One at a time. Two would mean every question having to say which
-    /// agent it was for, and a reader having to know.
+    /// Several may be active at once: each runs its own process and owns its
+    /// own conversations, so turning a second one on leaves the first and its
+    /// open conversations untouched.
     ///
     /// Only one that is installed. The setting is written to a file and read
     /// back on every start, so writing it for an agent that is not here
@@ -714,47 +708,36 @@ impl App {
             self.wrong(obelus_i18n::conversation::agent_not_installed(id));
             return;
         }
-        // Whatever was running is not this one. Stopped rather than left
-        // alive: `start_agent` only starts one when there is none, so an
-        // agent left running is an agent every conversation goes on
-        // talking to -- the reader having chosen another one on this very
-        // page, and nothing on screen saying otherwise.
-        if self.talking_to_someone_else(id) {
-            self.stop_agent();
-            self.let_the_conversations_go();
+        let mut active = self.settled.readers.agent.clone();
+        if !active.iter().any(|existing| existing == id) {
+            active.push(id.to_string());
         }
-        self.change_setting("agent", &obelus_config::Value::Choice(id.to_string()));
+        self.change_setting("agent", &obelus_config::Value::Names(active));
         // And what this one can be set to, for the page the reader chose it
         // on -- by opening a conversation with it, because the protocol has
         // no other way: what an agent offers arrives with a session and
         // `initialize` says nothing about it.
-        self.ask_what_the_agent_offers();
+        self.ask_what_the_agent_offers(id);
     }
 
-    /// Whether an agent is running and it is not this one.
-    fn talking_to_someone_else(&self, id: &str) -> bool {
-        self.agent
-            .talker
-            .as_ref()
-            .is_some_and(|talker| talker.id() != id)
-    }
-
-    /// Stops talking to whichever agent was active.
+    /// Stops talking to one active agent, leaving any others running.
     ///
-    /// And stops the process, if one is running: an agent nobody has chosen
+    /// Stops its process, if one is running: an agent nobody has chosen
     /// is an agent nobody is talking to, and leaving it alive would leave a
-    /// node process holding a session Obelus can no longer reach.
+    /// process holding sessions Obelus can no longer reach.
     ///
-    /// And lets the conversations go with it, for the other half of the
+    /// And lets only its conversations go with it, for the other half of the
     /// same fact: a session is a name that agent gave to something, and a
     /// conversation still holding one asks nobody for a new one -- so
     /// choosing the agent again left the reader with conversations that
     /// could never be talked in.
-    pub(in crate::app) fn deactivate_agent(&mut self) {
-        self.stop_agent();
-        self.let_the_conversations_go();
-        self.change_setting("agent", &obelus_config::Value::Choice(String::new()));
-        self.agents.offers = None;
-        self.agents.asking = None;
+    pub(in crate::app) fn deactivate_agent(&mut self, id: &str) {
+        self.stop_agent_by_id(id);
+        self.let_the_conversations_go_for(id);
+        let mut active = self.settled.readers.agent.clone();
+        active.retain(|existing| existing != id);
+        self.change_setting("agent", &obelus_config::Value::Names(active));
+        self.agents.offers.remove(id);
+        self.agents.asking.remove(id);
     }
 }

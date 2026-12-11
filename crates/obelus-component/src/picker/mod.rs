@@ -224,6 +224,15 @@ pub enum PickerValue {
     /// id, a claim, where it is already open -- and a list of rows is not
     /// where that belongs.
     Conversation(usize),
+    /// Start a new conversation with this agent, by the registry's id for it.
+    ///
+    /// Used by the `+ New conversation` row on an agent's tab in the list of
+    /// conversations, where the reader has already chosen which agent by
+    /// standing on its tab.
+    NewConversationFor(String),
+    /// Choose one of the active agents to start a conversation with, by the
+    /// registry's id for it.
+    Agent(String),
     /// Start a conversation with what the reader was on when the list
     /// opened -- a place in a file, a note -- by its place among what the
     /// list offered, for the reason a conversation is named by its place.

@@ -326,14 +326,14 @@ pub trait Screen {
     fn agent_name(&self) -> Option<&str>;
     /// The settings it lets the reader change.
     fn agent_settings(&self) -> &[acp::Setting];
-    /// What the active agent offers to be set before a conversation
+    /// What each active agent offers to be set before a conversation
     /// starts, with what the reader has said about each.
     ///
-    /// `None` where no agent is active, which is the one case where the
+    /// Empty where no agent is active, which is the one case where the
     /// settings page has no group for one. Built rather than borrowed: it
-    /// comes out of the config, what the agent was last heard to offer and
+    /// comes out of the config, what each agent was last heard to offer and
     /// the registry at once.
-    fn agent_offering(&self) -> Option<obelus_component::settings::Offering>;
+    fn agent_offerings(&self) -> Vec<obelus_component::settings::Offering>;
     /// How full the agent's memory of this conversation is, once it has
     /// said -- and what it has cost, where it counts that too.
     fn agent_usage(&self) -> Option<&acp::Usage>;
