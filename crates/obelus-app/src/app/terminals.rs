@@ -456,21 +456,22 @@ impl App {
             return;
         };
         let whose = talking::Whose::One(signing.conversation);
-        let ours = self
+        let agent = self
             .agent
-            .talker
-            .as_ref()
-            .is_some_and(|talker| talker.connection() == signing.connection);
-        if !ours {
+            .talkers
+            .iter()
+            .find(|(_, talker)| talker.connection() == signing.connection)
+            .map(|(id, _)| id.clone());
+        let Some(agent) = agent else {
             return;
-        }
+        };
         if ended.succeeded() {
             if let Some(slot) = self.slot_of_terminal(signing.terminal) {
                 self.close(slot);
             }
             self.in_talk(whose, |chat| chat.note(obelus_i18n::app::signed_in()));
-            self.signed_in_everywhere();
-            if let Some(talker) = self.agent.talker.as_ref() {
+            self.signed_in_for(&agent);
+            if let Some(talker) = self.agent.talkers.get(&agent) {
                 talker.signed_in();
             }
             if self.document(signing.conversation).is_some() {

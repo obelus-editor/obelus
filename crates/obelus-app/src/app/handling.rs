@@ -299,23 +299,23 @@ impl App {
                 done,
             }) => self.on_matches(generation, hits, done),
             Event::Agent(obelus_agent::Event::Acp(message)) => self.on_acp(message),
-            // Only the running connection's. A word from one that has been
+            // Only a running connection's. A word from one that has been
             // stopped -- what it had said before and nobody had read yet,
-            // and that it has gone -- is about a process that is not the
-            // one running, and read as the running one's it matched an old
-            // answer to a new request and had a live agent taken for dead.
+            // and that it has gone -- is about a process that is not running
+            // any more, and read as a live one's it matched an old answer to
+            // a new request and had a live agent taken for dead.
             Event::Agent(obelus_agent::Event::Heard { from, incoming }) => {
-                match self
+                let agent = self
                     .agent
-                    .talker
-                    .as_ref()
-                    .map(obelus_agent::acp::Talk::connection)
-                {
-                    Some(running) if running == from => self.on_acp(incoming),
-                    _ => tracing::debug!(
-                        from,
-                        "a word from a connection that is not the one running"
-                    ),
+                    .talkers
+                    .iter()
+                    .find(|(_, talker)| talker.connection() == from)
+                    .map(|(id, _)| id.clone());
+                match agent {
+                    Some(agent) => self.on_acp_from(&agent, incoming),
+                    None => {
+                        tracing::debug!(from, "a word from a connection that is not one running")
+                    }
                 }
             }
             // Only what was asked of this tree: the server about another

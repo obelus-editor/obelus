@@ -127,14 +127,14 @@ impl App {
 
     /// Whether an agent is at work in any conversation at all.
     fn anything_working(&self) -> bool {
-        let Some(talker) = self.agent.talker.as_ref() else {
-            return false;
-        };
         self.documents
             .iter()
             .flatten()
             .filter_map(Document::chat)
-            .any(|talk| talker.is_thinking(talk.session.as_ref(), talk.requested))
+            .any(|talk| {
+                self.talker_for(talk)
+                    .is_some_and(|talker| talker.is_thinking(talk.session.as_ref(), talk.requested))
+            })
     }
 
     /// Whether the last frame asked to be woken again.

@@ -116,6 +116,9 @@ history-unreadable = Could not read this project's conversation history.
 only-in-its-checkout = A conversation can only be resumed in the worktree it was started in.
 only-by-its-agent-and-none-chosen = No agent is chosen, and a conversation can only be resumed by the agent that had it.
 only-by-its-agent = The agent in use is { $agent }, and a conversation can only be resumed by the agent that had it.
+only-by-its-agent-not-active = { $agent } is not active, and a conversation can only be resumed by the agent that had it.
+choose-an-agent = Choose an agent
+filter-agents = Filter agents
 # A row for starting a conversation from what the reader was on: a place in
 # a file, or a note.
 conversation-about = Conversation about { $title }

@@ -1312,40 +1312,79 @@ impl App {
     /// `false` where another Obelus has it -- the row goes dim under the
     /// reader, which is the answer.
     pub(in crate::app) fn take_up(&mut self, wanted: crate::conversation::Topic) -> bool {
+        self.take_up_with(wanted, None)
+    }
+
+    /// The same, binding to `agent` when specified, or opening the compact
+    /// agent picker when several agents are active and no conversation about
+    /// this pull request or issue is open yet.
+    pub(in crate::app) fn take_up_with(
+        &mut self,
+        wanted: crate::conversation::Topic,
+        agent: Option<String>,
+    ) -> bool {
         let at = self.documents.iter().position(|document| {
             document
                 .as_ref()
                 .and_then(Document::chat)
                 .is_some_and(|talk| talk.topic == wanted)
         });
-        let at = match at {
-            Some(at) => at,
+        if let Some(at) = at {
+            if let Some(requested) = agent.as_deref()
+                && self
+                    .document(DocumentId::new(at))
+                    .and_then(Document::chat)
+                    .and_then(|talk| self.agent_of(talk))
+                    .as_deref()
+                    != Some(requested)
+            {
+                return false;
+            }
+            self.make_room(Room::Region);
+            self.go_to_document(DocumentId::new(at));
+            return true;
+        }
+        let Some(which) = wanted.which() else {
+            return false;
+        };
+        let chosen = match agent {
+            Some(agent) => Some(agent),
             None => {
-                let Some(which) = wanted.which() else {
-                    return false;
-                };
-                let Some(claim) = obelus_agent::chats::claim(&self.working_directory, &which)
-                else {
-                    // Being refused is news fresher than the watch has: look
-                    // again, and mark the rows rather than rebuild them, so
-                    // the one the reader pressed goes dim under them and the
-                    // selection stays on it.
+                let active = self.active_agents();
+                if active.len() > 1 {
                     self.reread_who_holds_what();
-                    self.freshen_the_pull_request_rows();
-                    return false;
-                };
-                let (told, introduced) = self.remembered_telling(&which);
-                let talk = crate::conversation::Conversation {
-                    told,
-                    introduced,
-                    topic: wanted,
-                    claim: Some(claim),
-                    ..crate::conversation::Conversation::default()
-                };
-                self.documents.push(Some(talk.into()));
-                self.documents.len() - 1
+                    if self.held_now().contains_key(&which) {
+                        self.freshen_the_pull_request_rows();
+                        return false;
+                    }
+                    self.open_agent_picker(crate::app::conversations::PendingAgent::Topic(wanted));
+                    return true;
+                }
+                active.into_iter().next()
             }
         };
+        let Some(claim) = obelus_agent::chats::claim(&self.working_directory, &which) else {
+            // Being refused is news fresher than the watch has: look again,
+            // and mark the rows rather than rebuild them, so the one the
+            // reader pressed goes dim under them and the selection stays on
+            // it.
+            self.reread_who_holds_what();
+            self.freshen_the_pull_request_rows();
+            return false;
+        };
+        let (told, introduced) = chosen.as_deref().map_or((None, false), |agent| {
+            self.remembered_telling(&which, agent)
+        });
+        let talk = crate::conversation::Conversation {
+            agent: chosen,
+            told,
+            introduced,
+            topic: wanted,
+            claim: Some(claim),
+            ..crate::conversation::Conversation::default()
+        };
+        self.documents.push(Some(talk.into()));
+        let at = self.documents.len() - 1;
         self.make_room(Room::Region);
         self.go_to_document(DocumentId::new(at));
         true

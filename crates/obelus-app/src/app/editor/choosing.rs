@@ -294,7 +294,8 @@ impl App {
             Some(Layer::Settings) => self.settings.as_ref().map_or_else(Vec::new, |settings| {
                 obelus_ui::settings::keys(
                     settings,
-                    self.agent_offering().as_ref(),
+                    &self.agent_offerings(),
+                    &self.listed_agents(),
                     &self.themes_on_the_page(),
                 )
             }),
@@ -893,18 +894,42 @@ impl App {
             self.leave(Layer::Picker);
             return;
         }
-        // Started from what the reader was on, and refused the way a listed
-        // conversation is where it is a note another Obelus has.
+        // Started from what the reader was on, for the agent whose tab the
+        // list is on, and refused the way a listed conversation is where it
+        // is a note another Obelus or another agent has.
         if let PickerValue::Briefed(at) = &value {
             let Some(brief) = self.conversing.brief(*at) else {
                 return;
             };
-            if !self.begin_briefed(brief) {
+            let agent = self.conversation_tab_agent();
+            if !self.begin_briefed_with(agent, brief) {
                 self.refresh_conversations();
                 return;
             }
             self.put_the_file_back();
             self.leave(Layer::Picker);
+            return;
+        }
+        // Choosing an agent from the compact agent picker: take the pending
+        // target before closing the picker (which resets `conversing`), then
+        // open the conversation with that agent.
+        if let PickerValue::Agent(agent) = &value {
+            let agent = agent.clone();
+            let pending = self.conversing.pending.take();
+            self.put_the_file_back();
+            self.leave(Layer::Picker);
+            if let Some(pending) = pending {
+                self.finish_choosing_agent(pending, agent);
+            }
+            return;
+        }
+        // Starting a fresh conversation from a specific agent's tab in the
+        // list of conversations.
+        if let PickerValue::NewConversationFor(agent) = &value {
+            let agent = agent.clone();
+            self.put_the_file_back();
+            self.leave(Layer::Picker);
+            self.new_conversation_with(Some(agent), None);
             return;
         }
         // A pull request or an issue is read: its page opens, and the
@@ -1054,6 +1079,8 @@ impl App {
             // Dealt with before the list is closed, for the reason a
             // directory is: choosing one may leave the list where it was.
             PickerValue::Conversation(_)
+            | PickerValue::NewConversationFor(_)
+            | PickerValue::Agent(_)
             | PickerValue::Briefed(_)
             | PickerValue::PullRequest(_)
             | PickerValue::Issue(_)

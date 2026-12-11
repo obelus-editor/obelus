@@ -112,6 +112,9 @@ history-unreadable = 无法读取此项目的对话记录。
 only-in-its-checkout = 对话只能在开始它的那个工作树中继续。
 only-by-its-agent-and-none-chosen = 尚未选择 agent，而对话只能由原来的 agent 继续。
 only-by-its-agent = 当前使用的 agent 是 { $agent }，而对话只能由原来的 agent 继续。
+only-by-its-agent-not-active = { $agent } 未启用，而对话只能由原来的 agent 继续。
+choose-an-agent = 选择 agent
+filter-agents = 筛选 agent
 # 从读者当时所在之处开始对话的一行：文件中的某个位置，或一条笔记。
 conversation-about = 关于 { $title } 的对话
 new-conversation-about = 新建关于 { $title } 的对话

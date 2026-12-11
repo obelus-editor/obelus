@@ -530,7 +530,7 @@ fn an_agent_not_yet_started_is_called_what_the_registry_calls_it() {
     let (mut app, _events) = wired();
     app.configure(
         obelus_config::Config {
-            agent: Some("claude-acp".to_string()),
+            agent: vec!["claude-acp".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -601,7 +601,7 @@ fn an_open_conversation_is_called_what_its_agent_is_called_now() {
     // pump, so the handshake that would name it has not been heard.
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -5263,7 +5263,7 @@ fn three() {}
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -5334,7 +5334,7 @@ fn the_new_row_takes_back_where_a_blank_conversation_was_started_from() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -7078,7 +7078,7 @@ fn the_list_of_conversations_says_a_name_given_while_it_is_up() {
     );
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -7133,7 +7133,7 @@ fn the_list_of_conversations_hears_a_name_written_elsewhere() {
     app.agents_root_for_test(agents_root());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -11437,12 +11437,14 @@ fn activating_an_agent_asks_it_what_it_can_be_set_to() {
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     support::press(&mut app, KeyCode::BackTab);
     support::press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config().agent.as_deref(), Some("fake"), "not activated");
+    assert_eq!(app.config().agent, vec!["fake"], "not activated");
 
     // Its own conversation, opened and let go: `s-1` is the reader's.
     asked(&mut app, &events, &log, "session/delete s-2");
     pump(&mut app, &events, "what it offers", |app| {
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| offering.offers.iter().any(|offer| offer.id == "model"))
     });
 
@@ -11478,7 +11480,7 @@ fn the_settings_page_asks_what_the_agent_offers_each_time_it_opens() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -11493,12 +11495,16 @@ fn the_settings_page_asks_what_the_agent_offers_each_time_it_opens() {
 
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     let silence = app
-        .agent_offering()
+        .agent_offerings()
+        .into_iter()
+        .next()
         .and_then(|offering| offering.silence)
         .unwrap_or_default();
     assert_eq!(silence, "Asking fake for its settings\u{2026}");
     pump(&mut app, &events, "what it offers", |app| {
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| !offering.offers.is_empty())
     });
 
@@ -11506,7 +11512,9 @@ fn the_settings_page_asks_what_the_agent_offers_each_time_it_opens() {
     support::press(&mut app, KeyCode::Esc);
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     assert!(
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| !offering.offers.is_empty()),
         "what was heard is not drawn while the page asks again"
     );
@@ -11524,7 +11532,7 @@ fn the_settings_page_asks_what_the_agent_offers_each_time_it_opens() {
 fn installing_an_agent_again_forgets_what_it_offered() {
     let (mut app, _events) = wired();
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -11542,7 +11550,9 @@ fn installing_an_agent_again_forgets_what_it_offered() {
         }],
     );
     assert!(
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| !offering.offers.is_empty()),
         "nothing was heard, so this proves nothing"
     );
@@ -11551,32 +11561,23 @@ fn installing_an_agent_again_forgets_what_it_offered() {
         failure: None,
     }));
     assert!(
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| offering.offers.is_empty()),
         "what the old version offered is still handed out"
     );
 }
 
-/// Choosing another agent stops the one that was running and lets its
-/// conversations go.
+/// Activating a second agent keeps the first running and its conversations
+/// alive; deactivating an agent stops only that one and lets its conversations
+/// go.
 ///
-/// A session is a name one agent gave to something. The agent that gave it
-/// has been stopped, so nothing can ever be asked about it again -- and a
-/// conversation still holding one asks nobody for a new one, because
-/// holding one is how Obelus knows it has one. The reader was then left
-/// with a conversation they could type in and never send from.
-///
-/// It was also left talking to the old agent: `start_agent` only starts one
-/// where there is none, so the process nobody had chosen went on answering
-/// every conversation, with the card on the settings page saying the other
-/// one was active.
-///
-/// Broken deliberately by taking the `stop_agent`/`let_the_conversations_go`
-/// pair back out of `activate_agent`: the conversation kept its session,
-/// and what answered the next message was the agent the reader had just
-/// stopped choosing.
+/// Broken deliberately by stopping every agent in `activate_agent`: activating
+/// `other` dropped `fake`'s session and printed "was with another agent" in
+/// `fake`'s conversation.
 #[test]
-fn choosing_another_agent_stops_the_one_that_was_running() {
+fn activating_a_second_agent_keeps_the_first_running() {
     use obelus_command::Command;
 
     let (mut app, events) = talking();
@@ -11585,8 +11586,15 @@ fn choosing_another_agent_stops_the_one_that_was_running() {
     });
     assert!(app.agent_settings().len() > 2, "nothing was running");
 
-    // Another agent, installed and chosen. Its command need not work: what
-    // is being watched is what happens to the one that was running.
+    // Put `fake` in the reader's active agents and install a second agent
+    // `other` beside it.
+    app.configure(
+        obelus_config::Config {
+            agent: vec!["fake".to_string()],
+            ..obelus_config::Config::default()
+        },
+        Vec::new(),
+    );
     let root = agents_root_for("switch");
     app.agents_root_for_test(root.clone());
     obelus_agent::remember(
@@ -11617,15 +11625,18 @@ fn choosing_another_agent_stops_the_one_that_was_running() {
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     support::press(&mut app, KeyCode::BackTab);
     support::press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config().agent.as_deref(), Some("other"));
+    assert_eq!(app.config().agent, vec!["fake", "other"]);
 
-    // The one that was running is not the one being talked to any more,
-    // and its settings went with it.
+    // The first conversation stays alive and keeps its own agent and settings.
     support::press(&mut app, KeyCode::Esc);
     let dump = support::render(&mut app, WIDTH, HEIGHT);
     assert!(
-        support::text_block(&dump).contains("was with another agent"),
-        "the conversation was left holding a session nobody can reach:\n{dump}"
+        !support::text_block(&dump).contains("was with another agent"),
+        "activating a second agent dropped the first one's conversation:\n{dump}"
+    );
+    assert!(
+        app.agent_settings().len() > 2,
+        "the first conversation lost its agent's settings"
     );
 }
 
@@ -12362,7 +12373,7 @@ fn the_list_offers_the_conversations_this_project_has_had() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -12453,7 +12464,7 @@ fn the_list_of_conversations_starts_one_where_there_are_none() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -12501,7 +12512,7 @@ fn a_new_conversation_is_new_once_something_is_said_in_the_last() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -12562,7 +12573,7 @@ fn the_list_of_conversations_is_read_whole_in_runs_by_day() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -12663,7 +12674,7 @@ fn a_conversation_another_obelus_has_open_cannot_be_taken_up_from_the_list() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -12775,7 +12786,7 @@ fn listing(
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             conversation_days: days,
             ..obelus_config::Config::default()
         },
@@ -13040,7 +13051,7 @@ fn another_agents_conversations_get_a_tab_and_cannot_be_taken_up() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13101,7 +13112,7 @@ fn another_checkouts_conversations_are_listed_and_cannot_be_taken_up() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13171,7 +13182,7 @@ fn a_conversation_from_a_checkout_that_has_gone_is_not_listed() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13239,7 +13250,7 @@ fn a_conversation_nobody_has_talked_in_for_longer_than_the_setting_is_not_listed
     let listed = |app: &mut App, days: usize| -> Vec<String> {
         app.configure(
             obelus_config::Config {
-                agent: Some("fake".to_string()),
+                agent: vec!["fake".to_string()],
                 conversation_days: days,
                 ..obelus_config::Config::default()
             },
@@ -13544,7 +13555,7 @@ fn a_conversation_already_open_here_is_gone_to() {
     // before anything is started.
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13665,7 +13676,7 @@ fn a_conversation_taken_up_elsewhere_says_so_while_the_reader_looks_at_it() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13745,7 +13756,7 @@ fn a_table_obelus_cannot_read_is_not_a_project_nobody_has_talked_about() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13796,7 +13807,7 @@ fn the_notes_hear_a_conversation_written_down_by_another_window() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -13885,7 +13896,7 @@ fn a_note_rewritten_elsewhere_is_offered_again() {
     app.working_directory_for_test(scratch.path().to_path_buf());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -14148,7 +14159,7 @@ fn the_notes_hear_a_claim_through_a_watch_they_took_themselves() {
     app.agents_root_for_test(agents_root());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -14212,7 +14223,7 @@ fn the_notes_hear_the_table_through_a_watch_they_took_themselves() {
     app.agents_root_for_test(agents_root());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -14284,7 +14295,7 @@ fn a_conversation_about_a_note_watches_the_notes_without_the_page() {
     app.agents_root_for_test(agents_root());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -14375,7 +14386,7 @@ fn an_obelus_that_is_killed_gives_its_conversation_back() {
     app.agents_root_for_test(agents_root());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
@@ -14440,7 +14451,7 @@ fn a_conversation_the_agent_died_under_asks_for_another() {
     the_fixture_is_installed(&root);
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14558,7 +14569,7 @@ fn the_settings_page_stops_asking_an_agent_that_has_gone() {
     let (mut app, _events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14569,7 +14580,9 @@ fn the_settings_page_stops_asking_an_agent_that_has_gone() {
     );
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     assert!(
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .and_then(|offering| offering.silence)
             .is_some_and(|silence| silence.starts_with("Asking")),
         "it never asked, so this proves nothing"
@@ -14578,7 +14591,9 @@ fn the_settings_page_stops_asking_an_agent_that_has_gone() {
         obelus_agent::acp::Incoming::Gone(Some("it fell over".to_string())),
     )));
     let silence = app
-        .agent_offering()
+        .agent_offerings()
+        .into_iter()
+        .next()
         .and_then(|offering| offering.silence)
         .unwrap_or_default();
     assert!(
@@ -14602,7 +14617,7 @@ fn an_agent_with_nothing_to_set_says_so() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14616,7 +14631,9 @@ fn an_agent_with_nothing_to_set_says_so() {
     );
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     let silence = |app: &App| {
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .and_then(|offering| offering.silence)
             .unwrap_or_default()
     };
@@ -14697,7 +14714,7 @@ fn installing_does_not_ask_the_version_before_it() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14733,7 +14750,7 @@ fn installing_does_not_ask_the_version_before_it() {
 fn an_agent_not_installed_is_not_said_into_the_conversation_on_every_visit() {
     let (mut app, _events) = wired();
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14787,7 +14804,7 @@ fn choosing_the_agent_again_gives_the_conversation_a_session_on_it() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14802,13 +14819,9 @@ fn choosing_the_agent_again_gives_the_conversation_a_session_on_it() {
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     support::press(&mut app, KeyCode::BackTab);
     support::press(&mut app, KeyCode::Enter);
-    assert_eq!(app.config().agent, None, "not turned off");
+    assert!(app.config().agent.is_empty(), "not turned off");
     support::press(&mut app, KeyCode::Enter);
-    assert_eq!(
-        app.config().agent.as_deref(),
-        Some("fake"),
-        "not chosen again"
-    );
+    assert_eq!(app.config().agent, vec!["fake"], "not chosen again");
     support::press(&mut app, KeyCode::Esc);
     support::lay_out(&mut app, WIDTH, HEIGHT);
 
@@ -14848,7 +14861,7 @@ fn a_word_the_last_agent_had_already_said_is_not_the_next_ones() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14925,7 +14938,7 @@ fn a_conversation_after_the_agent_died_introduces_itself_again() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14978,7 +14991,7 @@ fn what_an_agent_offers_after_its_answer_is_heard() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root);
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -14992,7 +15005,9 @@ fn what_an_agent_offers_after_its_answer_is_heard() {
     );
     obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
     pump(&mut app, &events, "the model among what it offers", |app| {
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| offering.offers.iter().any(|offer| offer.id == "model"))
     });
 }
@@ -15015,7 +15030,7 @@ fn installing_the_agent_in_use_asks_the_new_version() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root.clone());
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -15026,7 +15041,9 @@ fn installing_the_agent_in_use_asks_the_new_version() {
         failure: None,
     }));
     pump(&mut app, &events, "what the new version offers", |app| {
-        app.agent_offering()
+        app.agent_offerings()
+            .into_iter()
+            .next()
             .is_some_and(|offering| !offering.offers.is_empty())
     });
 }
@@ -15088,7 +15105,7 @@ fn a_conversation_asks_for_its_session_once_the_agent_is_installed() {
     let (mut app, events) = wired();
     app.agents_root_for_test(root.clone());
     let config = obelus_config::Config {
-        agent: Some("fake".to_string()),
+        agent: vec!["fake".to_string()],
         ..obelus_config::Config::default()
     };
     app.configure(config, Vec::new());
@@ -19688,5 +19705,383 @@ fn a_pull_requests_page_under_a_search_says_where_it_is() {
     assert!(
         above.last().is_some_and(|row| row.ends_with('\u{2588}')),
         "the thumb is not at the foot of what can be seen:\n{looking}"
+    );
+}
+
+/// Helper: registers and installs two fake agents (`alpha` and `beta`) in a
+/// fresh directory so multi-agent tests can activate and talk to both.
+fn install_two_agents(app: &mut App, root: &Path) {
+    std::fs::create_dir_all(root).expect("the root");
+    for id in ["alpha", "beta"] {
+        obelus_agent::remember(
+            id,
+            Path::new(support::sh()),
+            &["tests/fixtures/fake-agent.sh".to_string()],
+            "1.0.0",
+            root,
+        )
+        .expect("the install record");
+    }
+    app.agents_root_for_test(root.to_path_buf());
+    app.handle(Event::Agent(obelus_agent::Event::Registry {
+        agents: vec![
+            obelus_agent::Agent {
+                id: "alpha".to_string(),
+                name: "Alpha".to_string(),
+                version: "1.0.0".to_string(),
+                description: "First agent".to_string(),
+                authors: Vec::new(),
+                license: "MIT".to_string(),
+                website: None,
+                icon: None,
+                distribution: obelus_agent::Distribution::Node {
+                    package: "alpha@1.0.0".to_string(),
+                    arguments: Vec::new(),
+                },
+            },
+            obelus_agent::Agent {
+                id: "beta".to_string(),
+                name: "Beta".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Second agent".to_string(),
+                authors: Vec::new(),
+                license: "MIT".to_string(),
+                website: None,
+                icon: None,
+                distribution: obelus_agent::Distribution::Node {
+                    package: "beta@1.0.0".to_string(),
+                    arguments: Vec::new(),
+                },
+            },
+        ],
+        failure: None,
+    }));
+}
+
+/// Two agents can be active and running at the same time; each conversation
+/// talks to its own agent, and deactivating one stops only that agent while
+/// leaving the other's conversation alive.
+///
+/// Broken deliberately by clearing all active agents in `deactivate_agent` and
+/// dropping all conversations in `let_the_conversations_go_for`: `beta` lost
+/// its session when `alpha` was deactivated.
+#[test]
+fn two_active_agents_talk_at_once_and_deactivating_one_leaves_the_other() {
+    use obelus_command::Command;
+
+    let root = agents_root_for("multi-active-talk");
+    let (mut app, events) = wired();
+    install_two_agents(&mut app, &root);
+
+    // Activate both Alpha and Beta on the Agents tab.
+    obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
+    support::press(&mut app, KeyCode::BackTab);
+    support::press(&mut app, KeyCode::Enter); // Alpha
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Enter); // Beta
+    assert_eq!(app.config().agent, vec!["alpha", "beta"]);
+    assert_eq!(
+        app.agent_offerings()
+            .iter()
+            .map(|offering| offering.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha", "beta"],
+        "both active agents should have offerings on the settings page"
+    );
+    support::press(&mut app, KeyCode::Esc);
+
+    // First conversation: compact picker asks which agent -> pick Alpha (row
+    // 0).
+    app.new_conversation();
+    assert!(
+        app.picker().is_some(),
+        "new_conversation did not open the compact agent picker"
+    );
+    support::press(&mut app, KeyCode::Enter);
+    let alpha_doc = app.current_document_for_test().expect("alpha conversation");
+    support::lay_out(&mut app, WIDTH, HEIGHT);
+    pump(&mut app, &events, "alpha ready", |app| {
+        app.talking() == obelus_agent::Talking::Ready
+    });
+    support::type_text(&mut app, "/alpha-cmd");
+    support::press(&mut app, KeyCode::Enter);
+    pump(&mut app, &events, "alpha answer", |app| {
+        app.talking() == obelus_agent::Talking::Ready && said_in_transcript(app, "/alpha-cmd")
+    });
+
+    // Second conversation: compact picker asks again -> pick Beta (row 1).
+    app.new_conversation();
+    assert!(
+        app.picker().is_some(),
+        "second new_conversation did not open the compact agent picker"
+    );
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Enter);
+    let beta_doc = app.current_document_for_test().expect("beta conversation");
+    assert_ne!(alpha_doc, beta_doc);
+    support::lay_out(&mut app, WIDTH, HEIGHT);
+    pump(&mut app, &events, "beta ready", |app| {
+        app.talking() == obelus_agent::Talking::Ready
+    });
+    support::type_text(&mut app, "/beta-cmd");
+    support::press(&mut app, KeyCode::Enter);
+    pump(&mut app, &events, "beta answer", |app| {
+        app.talking() == obelus_agent::Talking::Ready && said_in_transcript(app, "/beta-cmd")
+    });
+
+    // Deactivate Alpha on the Agents tab; Beta must stay active and Ready.
+    obelus_app::app::dispatch::dispatch(&mut app, Command::ConfigOpen);
+    support::press(&mut app, KeyCode::BackTab);
+    support::press(&mut app, KeyCode::Enter); // Alpha off
+    assert_eq!(app.config().agent, vec!["beta"]);
+    support::press(&mut app, KeyCode::Esc);
+
+    assert_eq!(
+        app.talking(),
+        obelus_agent::Talking::Ready,
+        "deactivating alpha stopped beta's conversation"
+    );
+    // Switch back to Alpha's conversation via the document picker and verify
+    // only Alpha's conversation was let go.
+    app.open_document_picker();
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Enter);
+    assert_eq!(app.current_document_for_test(), Some(alpha_doc));
+    let alpha_screen = screen(&mut app);
+    assert!(
+        alpha_screen.contains("was with another agent"),
+        "alpha's conversation was not let go when alpha was deactivated:\n{alpha_screen}"
+    );
+}
+
+/// Starting a conversation about a note with several active agents opens the
+/// compact agent picker; Escape cancels without opening or claiming the note,
+/// and choosing an agent opens the conversation bound to that agent.
+///
+/// Broken deliberately by skipping `open_agent_picker` in `talk_about_with`:
+/// the note opened straight into a conversation without asking which agent.
+#[test]
+fn starting_a_note_conversation_with_several_active_agents_opens_compact_picker() {
+    let scratch = support::Scratch::new("agent-multi-note-picker");
+    support::make_room_for_notes(scratch.path());
+    std::fs::write(
+        obelus_todo::path(scratch.path()).expect("notes path"),
+        "[[todo]]\nid = \"0123456Q\"\nsaid = \"investigate multi-agent picker\"\n\
+         done = false\ndepth = 0\n",
+    )
+    .expect("write notes");
+
+    let root = agents_root_for("multi-note-picker");
+    let (mut app, events) = wired();
+    app.working_directory_for_test(scratch.path().to_path_buf());
+    install_two_agents(&mut app, &root);
+    app.configure(
+        obelus_config::Config {
+            agent: vec!["alpha".to_string(), "beta".to_string()],
+            ..obelus_config::Config::default()
+        },
+        Vec::new(),
+    );
+
+    // Open the Notes page and click the note's conversation mark; with two
+    // active agents Obelus pops up the compact agent picker instead of
+    // starting immediately.
+    obelus_app::app::dispatch::dispatch(&mut app, obelus_command::Command::TodoOpen);
+    support::lay_out(&mut app, WIDTH, HEIGHT);
+    let area = app.editor_area_for_test();
+    let top = obelus_ui::todo::list_region(area).y;
+    let press_note_mark = |app: &mut App| {
+        app.handle(obelus_app::event::Event::Pointer {
+            kind: obelus_app::event::Pointer::Pressed,
+            x: area.x + 1,
+            y: top,
+        });
+    };
+
+    press_note_mark(&mut app);
+    let dump = screen(&mut app);
+    assert!(
+        dump.contains("Choose an agent") && dump.contains("Alpha") && dump.contains("Beta"),
+        "compact agent picker did not list active agents:\n{dump}"
+    );
+    support::press(&mut app, KeyCode::Esc);
+    assert!(app.picker().is_none(), "escape did not close agent picker");
+    assert!(app.chat().is_none(), "escape still opened a conversation");
+
+    // Click the note's mark again and choose Beta: the conversation opens
+    // directly for that note under Beta.
+    press_note_mark(&mut app);
+    support::press(&mut app, KeyCode::Down); // Beta
+    support::press(&mut app, KeyCode::Enter);
+    assert!(app.chat().is_some(), "choosing Beta did not open a chat");
+    assert_eq!(app.agent_name(), Some("Beta"));
+    support::lay_out(&mut app, WIDTH, HEIGHT);
+    pump(&mut app, &events, "beta ready", |app| {
+        app.talking() == obelus_agent::Talking::Ready
+    });
+}
+
+/// In the conversation picker (`f4`), every active agent's tab is enabled with
+/// its own `+ New conversation` row and resumable rows, while an inactive
+/// agent's tab stays disabled and explains why.
+///
+/// Broken deliberately by matching only `agent[0]` in `is_agent_tab_active`:
+/// Beta's tab lost `+ New conversation` and had its rows disabled.
+#[test]
+fn conversation_list_enables_every_active_agents_tab_and_keeps_inactive_dim() {
+    let scratch = support::Scratch::new("agent-multi-tabs");
+    let root = agents_root_for("multi-tabs");
+    let (mut app, _events) = wired();
+    app.working_directory_for_test(scratch.path().to_path_buf());
+    install_two_agents(&mut app, &root);
+    app.configure(
+        obelus_config::Config {
+            agent: vec!["alpha".to_string(), "beta".to_string()],
+            ..obelus_config::Config::default()
+        },
+        Vec::new(),
+    );
+
+    remember_a_conversation(&scratch, "alpha", "s-a", "Alpha chat", Some(lately(300)));
+    remember_a_conversation(&scratch, "beta", "s-b", "Beta chat", Some(lately(200)));
+    remember_a_conversation(&scratch, "gamma", "s-g", "Gamma chat", Some(lately(100)));
+
+    obelus_app::app::dispatch::dispatch(&mut app, obelus_command::Command::ConversationSelect);
+    let alpha_items = listed_conversations(&app);
+    assert!(
+        alpha_items
+            .iter()
+            .any(|item| item.label == "Alpha chat" && item.enabled),
+        "alpha tab row should be enabled: {alpha_items:?}"
+    );
+
+    // Tab 1: Beta (also active).
+    support::press(&mut app, KeyCode::Tab);
+    let beta_items = listed_conversations(&app);
+    assert!(
+        beta_items
+            .iter()
+            .any(|item| item.label == "Beta chat" && item.enabled),
+        "beta tab row should be enabled: {beta_items:?}"
+    );
+    assert!(
+        app.picker()
+            .expect("the list of conversations")
+            .matches()
+            .any(|item| item.label == "New conversation" && item.enabled),
+        "beta tab should offer New conversation"
+    );
+
+    // Tab 2: Gamma (inactive).
+    support::press(&mut app, KeyCode::Tab);
+    let gamma_items = listed_conversations(&app);
+    assert!(
+        gamma_items
+            .iter()
+            .any(|item| item.label == "Gamma chat" && !item.enabled),
+        "gamma tab row should be disabled: {gamma_items:?}"
+    );
+    let gamma_screen = screen(&mut app);
+    assert!(
+        gamma_screen.contains("gamma is not active"),
+        "inactive tab should explain why it is disabled:\n{gamma_screen}"
+    );
+
+    // Walk back to Beta's tab and press Enter on `+ New conversation`: it
+    // starts directly with Beta without opening a second agent picker.
+    support::press(&mut app, KeyCode::BackTab);
+    support::press(&mut app, KeyCode::Enter);
+    assert!(
+        app.picker().is_none(),
+        "starting from Beta's tab should not ask which agent again"
+    );
+    assert!(app.chat().is_some(), "Beta's conversation did not open");
+    assert_eq!(app.agent_name(), Some("Beta"));
+}
+
+/// A note can only have one open conversation at a time, even when several
+/// agents are active: while Alpha holds the note's conversation open, Beta's
+/// tab in `f4` marks that note's conversation as locked and disabled.
+///
+/// Broken deliberately by ignoring `whose` in `conversation_open_for`
+/// (returning `(Some(id), false)` for any agent): Beta's row for the same note
+/// stayed enabled as if it were the open conversation.
+#[test]
+fn a_note_open_with_one_active_agent_stays_locked_on_another_agents_tab() {
+    let scratch = support::Scratch::new("agent-multi-note-lock");
+    support::make_room_for_notes(scratch.path());
+    std::fs::write(
+        obelus_todo::path(scratch.path()).expect("notes path"),
+        "[[todo]]\nid = \"0123456R\"\nsaid = \"single conversation per note\"\n\
+         done = false\ndepth = 0\n",
+    )
+    .expect("write notes");
+
+    let root = agents_root_for("multi-note-lock");
+    let (mut app, _events) = wired();
+    app.working_directory_for_test(scratch.path().to_path_buf());
+    install_two_agents(&mut app, &root);
+    app.configure(
+        obelus_config::Config {
+            agent: vec!["alpha".to_string(), "beta".to_string()],
+            ..obelus_config::Config::default()
+        },
+        Vec::new(),
+    );
+
+    let note = obelus_todo::NoteId::read("0123456R").expect("note id");
+    let which = obelus_agent::chats::ChatId::Note(note);
+    obelus_agent::acp::sessions::change(scratch.path(), 0, None, |remembered| {
+        remembered.put(
+            &which,
+            "alpha",
+            scratch.path(),
+            obelus_agent::acp::sessions::Kept {
+                session: "s-a".to_string(),
+                title: Some("Alpha on note".to_string()),
+                told: None,
+                introduced: false,
+                last: Some(lately(200)),
+            },
+        );
+        remembered.put(
+            &which,
+            "beta",
+            scratch.path(),
+            obelus_agent::acp::sessions::Kept {
+                session: "s-b".to_string(),
+                title: Some("Beta on note".to_string()),
+                told: None,
+                introduced: false,
+                last: Some(lately(100)),
+            },
+        );
+    });
+
+    // Open the note's conversation on Alpha's tab (tab 0).
+    obelus_app::app::dispatch::dispatch(&mut app, obelus_command::Command::ConversationSelect);
+    support::press(&mut app, KeyCode::Down); // Alpha on note
+    support::press(&mut app, KeyCode::Enter);
+    assert!(
+        app.chat().is_some(),
+        "Alpha's note conversation did not open"
+    );
+
+    // Reopen `f4` and switch to Beta's tab: Beta's row for the same note must
+    // be disabled (locked) because Alpha already holds this note open.
+    obelus_app::app::dispatch::dispatch(&mut app, obelus_command::Command::ConversationSelect);
+    support::press(&mut app, KeyCode::Tab);
+    let beta_items = listed_conversations(&app);
+    let beta_note = beta_items
+        .iter()
+        .find(|item| item.label == "Beta on note")
+        .expect("Beta's row for the note");
+    assert!(
+        !beta_note.enabled,
+        "Beta's row for a note already open in Alpha should be disabled: {beta_note:?}"
+    );
+    assert!(
+        beta_note.marker.is_some(),
+        "Beta's row for a locked note should wear the lock mark"
     );
 }

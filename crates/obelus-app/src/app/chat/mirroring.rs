@@ -1278,16 +1278,15 @@ impl App {
     /// is never one of the conversations opened here and left without a
     /// word, which the next frame lets go.
     fn a_conversation_from_afar(&mut self) -> DocumentId {
-        self.documents.push(Some(Conversation::default().into()));
+        let agent = self.default_agent();
+        let talk = Conversation {
+            agent: agent.clone(),
+            ..Conversation::default()
+        };
+        self.documents.push(Some(talk.into()));
         let id = DocumentId::new(self.documents.len() - 1);
-        if self
-            .agent
-            .talker
-            .as_ref()
-            .is_none_or(obelus_agent::acp::Talk::has_exited)
-        {
-            self.stop_agent();
-            self.start_agent();
+        if let Some(agent) = agent {
+            self.ensure_agent_running(&agent);
         }
         self.ask_for_a_session(talking::Whose::One(id), None);
         id

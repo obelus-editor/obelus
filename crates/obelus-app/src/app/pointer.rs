@@ -537,17 +537,34 @@ impl App {
             });
             return;
         }
-        let Some((at, switch)) =
+        let Some(hit) =
             obelus_ui::settings::SettingsView::new(self).and_then(|view| view.row_at(area, x, y))
         else {
             return;
         };
-        let offering = self.agent_offering();
-        if let Some(settings) = self.settings.as_mut() {
-            settings.select_row(at, offering.as_ref());
-        }
-        if switch || twice {
-            self.settings_key(&enter());
+        match hit {
+            obelus_ui::settings::Hit::Row { at, switch } => {
+                let offerings = self.agent_offerings();
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.select_row(at, &offerings);
+                }
+                if switch || twice {
+                    self.settings_key(&enter());
+                }
+            }
+            obelus_ui::settings::Hit::AgentCard { at, count, update } => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.select_card(at, count);
+                }
+                if update {
+                    self.settings_key(&crossterm::event::KeyEvent::new(
+                        crossterm::event::KeyCode::Char('u'),
+                        crossterm::event::KeyModifiers::ALT,
+                    ));
+                } else if twice {
+                    self.settings_key(&enter());
+                }
+            }
         }
     }
 

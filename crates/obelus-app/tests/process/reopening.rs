@@ -459,7 +459,7 @@ fn a_conversation_comes_back_unless_another_window_has_it() {
         let mut app = App::new(Vec::new());
         app.configure(
             obelus_config::Config {
-                agent: Some("fake".to_string()),
+                agent: vec!["fake".to_string()],
                 ..obelus_config::Config::default()
             },
             Vec::new(),
@@ -555,7 +555,7 @@ fn a_conversation_that_comes_back_keeps_its_name() {
         let mut app = App::new(Vec::new());
         app.configure(
             obelus_config::Config {
-                agent: Some("fake".to_string()),
+                agent: vec!["fake".to_string()],
                 ..obelus_config::Config::default()
             },
             Vec::new(),
@@ -664,7 +664,7 @@ fn a_loose_conversation_put_back_is_listed_as_this_windows() {
     let mut app = App::new(Vec::new());
     app.configure(
         obelus_config::Config {
-            agent: Some("fake".to_string()),
+            agent: vec!["fake".to_string()],
             ..obelus_config::Config::default()
         },
         Vec::new(),
