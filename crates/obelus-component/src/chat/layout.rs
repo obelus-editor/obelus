@@ -151,6 +151,14 @@ pub(super) struct LaidOut {
     /// The rows, marked with what the reader has hold of and what a search
     /// found -- handed out as they are, not copied: see [`Chat::rows`].
     pub(super) rows: std::sync::Arc<Vec<Row>>,
+    /// Row index in `rows` where each `Said` (or the run containing it) begins,
+    /// including its leading blank row if any, plus one final entry at
+    /// `said.len()` for where the trailing `doing`/`plan` section begins.
+    said_start: Vec<usize>,
+    /// Earliest `Said` index changed since `rows` was laid out
+    /// (`self.said.len()` when only the trailing `doing`/`plan` section
+    /// changed; `usize::MAX` when `fresh` is `true`).
+    pub(super) dirty_from: usize,
     /// What the rows are marked with, once they have been: a laying out
     /// takes rows from the last one, marks and all, so until they are
     /// marked again nobody can say what they carry.
@@ -174,12 +182,18 @@ type Marks = (
 /// Rows being laid out: the ones laid out before, which of the things
 /// said have been laid out this time, and the rows so far.
 struct Laying<'a> {
-    /// The rows as they were last laid out.
+    /// The tail of rows as they were last laid out, starting at
+    /// `before_offset`.
     before: &'a [Row],
-    /// Which things said have been laid out this time, by where they are.
+    /// Row index in the previous `laid.rows` where `before[0]` stood.
+    before_offset: usize,
+    /// Which things said in `seen_offset..` have been laid out this time.
     seen: Vec<bool>,
-    /// The rows so far.
-    rows: Vec<Row>,
+    /// First `Said` index tracked by `seen`.
+    seen_offset: usize,
+    /// The rows so far (already holding any preserved prefix
+    /// `0..before_offset`).
+    rows: &'a mut Vec<Row>,
 }
 
 impl Said {
@@ -362,16 +376,75 @@ impl Chat {
         let kept = self.laid.borrow_mut().take();
         let mut laid = match kept {
             Some(laid) if laid.fresh && laid.at == at => laid,
-            // What was laid out before, stale or at another width, is where
-            // each thing said that has not moved finds its rows.
-            before => LaidOut {
-                at,
-                rows: std::sync::Arc::new(
-                    self.lay_out(width, before.as_ref().map_or(&[], |laid| &laid.rows)),
-                ),
-                marks: None,
-                fresh: true,
-            },
+            // Same layout parameters: keep `0..start_said` rows in place inside
+            // `laid.rows` without cloning or re-comparing historical items, and
+            // only lay out from `start_said` onward.
+            Some(mut laid) if laid.at == at && !laid.said_start.is_empty() => {
+                let mut start_said = laid
+                    .dirty_from
+                    .min(self.said.len())
+                    .min(laid.said_start.len() - 1);
+                let tail_only_doing =
+                    start_said == self.said.len() && self.said.len() == laid.said_start.len() - 1;
+                if !tail_only_doing {
+                    while start_said > 0 {
+                        let prev = start_said - 1;
+                        let same_old_run = start_said < laid.said_start.len() - 1
+                            && laid.said_start[start_said] == laid.said_start[prev];
+                        let prev_is_tool = self
+                            .said
+                            .get(prev)
+                            .is_some_and(|said| said.speaker == Speaker::Tool);
+                        if same_old_run || prev_is_tool {
+                            start_said = prev;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let prefix_rows = laid.said_start[start_said];
+                let no_marks = (crate::page::Hold::default(), None);
+                let clean_marks = laid.marks.as_ref() == Some(&no_marks);
+                let rows = std::sync::Arc::make_mut(&mut laid.rows);
+                let tail = rows.split_off(prefix_rows);
+                laid.said_start.truncate(start_said);
+                self.lay_out_from(
+                    start_said,
+                    width,
+                    prefix_rows,
+                    &tail,
+                    rows,
+                    &mut laid.said_start,
+                );
+                laid.fresh = true;
+                laid.dirty_from = usize::MAX;
+                if !(clean_marks && self.held == no_marks.0 && self.found.is_none()) {
+                    laid.marks = None;
+                }
+                laid
+            }
+            // What was laid out before at another width (or cold start): build
+            // from scratch while reusing unchanged pieces from `before`.
+            before => {
+                let mut rows = Vec::new();
+                let mut said_start = Vec::with_capacity(self.said.len() + 1);
+                self.lay_out_from(
+                    0,
+                    width,
+                    0,
+                    before.as_ref().map_or(&[], |laid| &laid.rows),
+                    &mut rows,
+                    &mut said_start,
+                );
+                LaidOut {
+                    at,
+                    rows: std::sync::Arc::new(rows),
+                    said_start,
+                    dirty_from: usize::MAX,
+                    marks: None,
+                    fresh: true,
+                }
+            }
         };
         self.mark(&mut laid);
         let rows = std::sync::Arc::clone(&laid.rows);
@@ -414,22 +487,37 @@ impl Chat {
         laid.marks = Some(marks);
     }
 
-    /// Every row of the conversation, at a width, taking from `before` the
-    /// rows of each thing said that has not moved since it was laid out.
-    fn lay_out(&self, width: u16, before: &[Row]) -> Vec<Row> {
+    /// Lays out `start_said..self.said.len()` plus the trailing `doing`/`plan`
+    /// rows onto `rows` (which already holds the untouched prefix
+    /// `0..prefix_rows`), reusing unchanged pieces from `tail` where possible.
+    fn lay_out_from(
+        &self,
+        start_said: usize,
+        width: u16,
+        prefix_rows: usize,
+        tail: &[Row],
+        rows: &mut Vec<Row>,
+        said_start: &mut Vec<usize>,
+    ) {
         // A thing said that is no longer there has nothing to be kept for,
         // and one kept at an index something else now holds is compared
         // with that and found to differ.
         self.pieces.borrow_mut().truncate(self.said.len());
         let mut laying = Laying {
-            before,
-            seen: vec![false; self.said.len()],
-            rows: Vec::new(),
+            before: tail,
+            before_offset: prefix_rows,
+            seen: vec![false; self.said.len().saturating_sub(start_said)],
+            seen_offset: start_said,
+            rows,
         };
-        let mut at = 0;
-        let mut first = true;
+        let mut at = start_said;
+        let mut first = start_said == 0;
         while at < self.said.len() {
             let run = self.run_from(at);
+            let row_begin = laying.rows.len();
+            for _ in run.clone() {
+                said_start.push(row_begin);
+            }
             if !first {
                 laying.rows.push(self.blank(at));
             }
@@ -450,20 +538,23 @@ impl Chat {
         }
         // Where each thing said was taken from is a place in `before`, and
         // one not laid out this time -- a call inside a run that is shut --
-        // would be left naming a place in rows that are about to go. Laid
-        // out afresh the next time it is shown, which is a key the reader
-        // pressed.
-        for (piece, seen) in self.pieces.borrow_mut().iter_mut().zip(&laying.seen) {
-            if !seen {
+        // would be left naming a place in rows that are about to go. Only
+        // `start_said..` was rebuilt; `0..start_said` still points at valid
+        // rows in the preserved prefix.
+        let mut pieces = self.pieces.borrow_mut();
+        for (offset, seen) in laying.seen.iter().enumerate() {
+            if !seen && let Some(piece) = pieces.get_mut(start_said + offset) {
                 *piece = None;
             }
         }
-        let mut rows = laying.rows;
+        drop(pieces);
+        said_start.push(laying.rows.len());
+        let rows = laying.rows;
         // And what is happening now, under the last of it: the foot of the
         // transcript is where the next thing will appear, which is where a
         // reader is already looking.
         if let Some(doing) = self.doing.as_deref() {
-            if !first {
+            if !self.said.is_empty() {
                 rows.push(self.blank(self.said.len()));
             }
             // The agent's list for this turn, where it has one: one row
@@ -535,7 +626,6 @@ impl Chat {
                 }));
             }
         }
-        rows
     }
 
     /// The run of things said that begins at `at`: as many tool calls of
@@ -624,7 +714,9 @@ impl Chat {
         let Some(said) = self.said.get(at) else {
             return;
         };
-        if let Some(seen) = laying.seen.get_mut(at) {
+        if let Some(offset) = at.checked_sub(laying.seen_offset)
+            && let Some(seen) = laying.seen.get_mut(offset)
+        {
             *seen = true;
         }
         let against = laid_against(width);
@@ -637,7 +729,11 @@ impl Chat {
             .filter(|piece| {
                 piece.against == against && piece.depth == depth && said.lays_out_as(&piece.said)
             })
-            .and_then(|piece| laying.before.get(piece.rows.clone()))
+            .and_then(|piece| {
+                let from = piece.rows.start.checked_sub(laying.before_offset)?;
+                let to = piece.rows.end.checked_sub(laying.before_offset)?;
+                laying.before.get(from..to)
+            })
             .map(|rows| laying.rows.extend_from_slice(rows))
             .is_some();
         if !kept {

@@ -74,6 +74,9 @@ struct Output {
     limit: Option<usize>,
     /// How many of its streams are still being read.
     open: usize,
+    /// Incremented whenever `text` or `truncated` changes, so callers can
+    /// tell whether a run has printed anything new without cloning `text`.
+    version: u64,
 }
 
 impl Output {
@@ -83,17 +86,25 @@ impl Output {
     /// fails says why at the top -- the compiler error, the stack trace --
     /// and the ten thousand lines after it are the same news repeated.
     fn take(&mut self, more: &str) {
+        if more.is_empty() {
+            return;
+        }
         let Some(limit) = self.limit else {
             self.text.push_str(more);
+            self.version += 1;
             return;
         };
         let room = limit.saturating_sub(self.text.len());
         if room == 0 {
-            self.truncated = !more.is_empty() || self.truncated;
+            if !self.truncated {
+                self.truncated = true;
+                self.version += 1;
+            }
             return;
         }
         if more.len() <= room {
             self.text.push_str(more);
+            self.version += 1;
             return;
         }
         // On a character, not in the middle of one: the text is written to
@@ -104,6 +115,7 @@ impl Output {
         }
         self.text.push_str(&more[..cut]);
         self.truncated = true;
+        self.version += 1;
     }
 }
 
@@ -213,6 +225,22 @@ impl Runs {
             },
         );
         Ok(id)
+    }
+
+    /// Whether no commands are currently tracked (running or unreleased).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// A lightweight fingerprint of what `id` has written and how it ended,
+    /// without cloning its output buffer.
+    #[must_use]
+    pub fn state_of(&mut self, id: &str) -> Option<(u64, Option<Ended>)> {
+        let ended = self.ended(id);
+        let run = self.running.get(id)?;
+        let said = run.said_so_far.lock().ok()?;
+        Some((said.version, ended))
     }
 
     /// The command one of them was run with, for the row that shows it.
@@ -1218,5 +1246,47 @@ mod tests {
         // `runs` drop, which would stop the command and pass for the fix.
         std::thread::sleep(wait * 3);
         std::mem::forget(runs);
+    }
+
+    /// `Runs::is_empty` and `Runs::state_of` track output growth and process
+    /// exit without cloning the output buffer, and stay stable once finished.
+    ///
+    /// Broken deliberately by not bumping `Output::version` in `Output::take`:
+    /// `version` stayed `0` after the command printed.
+    #[test]
+    fn state_of_tracks_output_and_exit_without_cloning() {
+        let mut runs = Runs::default();
+        assert!(runs.is_empty());
+        let id = runs
+            .start(
+                "echo hello",
+                &[],
+                &[],
+                None,
+                std::path::Path::new("."),
+                None,
+            )
+            .expect("the shell");
+        assert!(!runs.is_empty());
+
+        let (text, _, ended) = finished(&mut runs, &id);
+        assert!(text.contains("hello"), "unexpected output: {text:?}");
+        assert_eq!(ended.and_then(|it| it.code), Some(0));
+
+        let state = runs.state_of(&id).expect("state for finished run");
+        assert!(
+            state.0 > 0,
+            "output version did not advance after command printed: {state:?}"
+        );
+        assert_eq!(state.1, ended);
+        assert_eq!(
+            runs.state_of(&id),
+            Some(state),
+            "finished run state should stay identical across polls"
+        );
+
+        runs.release(&id);
+        assert!(runs.is_empty());
+        assert_eq!(runs.state_of(&id), None);
     }
 }
