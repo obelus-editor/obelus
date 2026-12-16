@@ -135,6 +135,34 @@ fn in_repository(repository: &gix::Repository, path: &Path) -> Option<PathBuf> {
     Some(file.strip_prefix(work_dir).ok()?.to_path_buf())
 }
 
+/// Where a file sits inside its repository, even where the file -- or the
+/// directory it stood in -- has gone from the disk.
+///
+/// The resolved form is tried first -- it is the one that handles symlinks --
+/// and for the rest the deepest part of the path that is still there is
+/// resolved and what has gone is put back on the end.
+///
+/// Resolved, not merely made absolute: the working directory is resolved,
+/// and a path that is not is spelled differently wherever a symlink sits
+/// above the repository -- which on a mac is every temporary directory,
+/// `/var` being `/private/var`. The strip found nothing, and every row of
+/// a history older than a move -- and every deleted file in a changed list --
+/// came back empty.
+pub(crate) fn within_repository(repository: &gix::Repository, path: &Path) -> Option<PathBuf> {
+    if let Some(relative) = in_repository(repository, path) {
+        return Some(relative);
+    }
+    let work_dir = repository.workdir()?.canonicalize().ok()?;
+    let path = std::path::absolute(path).ok()?;
+    let (there, gone) = path.ancestors().find_map(|ancestor| {
+        Some((
+            ancestor.canonicalize().ok()?,
+            path.strip_prefix(ancestor).ok()?,
+        ))
+    })?;
+    Some(there.join(gone).strip_prefix(work_dir).ok()?.to_path_buf())
+}
+
 /// What names the project a path is in, for the things Obelus keeps about it.
 ///
 /// A repository and its worktrees are one project. The notes are about the
@@ -309,7 +337,18 @@ fn repository(path: &Path) -> Option<gix::Repository> {
 /// ran the program a stranger's clone named. So the section filter says it
 /// again in the one place it decides: see `nothing_the_repository_named`.
 fn without_running_anything(path: &Path) -> Option<gix::Repository> {
-    let from = if path.is_dir() { path } else { path.parent()? };
+    // Walk up to the deepest directory still on disk: a file deleted along
+    // with the folder it lived in has no existing parent, and discovering
+    // from that missing parent fails for the whole list when it happens to
+    // come first.
+    let from = if path.is_dir() {
+        path
+    } else {
+        path.ancestors()
+            .skip(1)
+            .find(|ancestor| ancestor.is_dir())
+            .or_else(|| path.parent())?
+    };
     let trust = gix::sec::Trust::Reduced;
     let found = gix::discover::upwards(from).ok()?.0;
     let (git_dir, _) = found.into_repository_and_work_tree_directories();
@@ -892,48 +931,65 @@ pub fn counted_against_head_read_as(
     paths: &[(PathBuf, Option<obelus_encoding::Written>)],
 ) -> HashMap<PathBuf, (usize, usize)> {
     let mut counts = HashMap::new();
-    let Some((first, _)) = paths.first() else {
-        return counts;
-    };
     // Converting a blob the way a checkout would is a place a repository's
     // `filter.*` would run, so the repository is opened the way the margin's
     // is.
-    let Some(repository) = without_running_anything(first) else {
+    let Some(repository) = paths
+        .iter()
+        .find_map(|(path, _)| without_running_anything(path))
+    else {
         return counts;
     };
-    let Ok(head) = repository.head_tree() else {
-        return counts;
+    let head = match repository.head_tree() {
+        Ok(tree) => Some(tree),
+        // A repository with no commits yet has no tree to diff against, and
+        // every file in it is newly arrived.
+        Err(_) if repository.head().ok().is_some_and(|head| head.is_unborn()) => None,
+        Err(_) => return counts,
     };
     let mut checkout = Checkout::of(&repository);
     for (path, written) in paths {
         let written = *written;
-        let Some(relative) = in_repository(&repository, path) else {
+        let Some(relative) = within_repository(&repository, path) else {
             continue;
         };
-        let mut tree = head.clone();
-        let mut base = match tree.peel_to_entry_by_path(&relative) {
-            Ok(Some(entry)) => match entry.object() {
-                Ok(object) => match checkout.base(&object.data, &relative, written) {
-                    Some(base) => base,
-                    // Not text, so it has no lines to count.
-                    None => continue,
-                },
-                Err(_) => continue,
-            },
-            // The commit does not have it: everything in it arrived.
-            Ok(None) => match checkout.base(b"", &relative, None) {
+        let mut base = match head.as_ref() {
+            Some(head) => {
+                let mut tree = head.clone();
+                match tree.peel_to_entry_by_path(&relative) {
+                    Ok(Some(entry)) => match entry.object() {
+                        Ok(object) => match checkout.base(&object.data, &relative, written) {
+                            Some(base) => base,
+                            // Not text, so it has no lines to count.
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    },
+                    // The commit does not have it: everything in it arrived.
+                    Ok(None) => match checkout.base(b"", &relative, None) {
+                        Some(base) => base,
+                        None => continue,
+                    },
+                    Err(_) => continue,
+                }
+            }
+            None => match checkout.base(b"", &relative, None) {
                 Some(base) => base,
                 None => continue,
             },
-            Err(_) => continue,
         };
         // A file that is gone reads as empty, which makes its lines removed.
-        // Read the way a buffer reads it, so a file in GBK is its lines and
-        // not none of them.
-        let now = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| text_of(&bytes, written))
-            .unwrap_or_default();
+        // Anything that is still there and not text -- or cannot be read --
+        // is left out rather than counted as empty. Read the way a buffer
+        // reads it, so a file in GBK is its lines and not none of them.
+        let now = match std::fs::read(path) {
+            Ok(bytes) => match text_of(&bytes, written) {
+                Some(text) => text,
+                None => continue,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => continue,
+        };
         counts.insert(
             path.clone(),
             change::counted(&change::drawn(&base.text.clone(), &base.as_compared(&now))),

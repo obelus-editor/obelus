@@ -3394,6 +3394,183 @@ fn the_changed_files_say_how_much_each_changed() {
     );
 }
 
+/// A file removed from disk -- even along with the directory it lived in --
+/// still counts as all of its committed lines removed, and putting such a
+/// path first in the batch does not drop the counts for the rest of the list.
+///
+/// Broken deliberately by calling `in_repository` instead of
+/// `within_repository` in `counted_against_head_read_as`, and by asking
+/// `without_running_anything` for `path.parent()` instead of walking up to
+/// an existing directory: both deleted files lose their counts, and the
+/// second break wipes out the modified file's count as well.
+#[test]
+fn a_deleted_file_is_counted_as_all_removed() {
+    use obelus_git::counted_against_head;
+
+    let repository = Repository::new("deleted-counts", "one\ntwo\nthree\n");
+    let gone_root = repository.directory().join("gone.rs");
+    std::fs::write(&gone_root, "a\nb\n").expect("a file to remove");
+    let folder = repository.directory().join("folder");
+    std::fs::create_dir_all(&folder).expect("a folder to remove");
+    let gone_nested = folder.join("inside.rs");
+    std::fs::write(&gone_nested, "x\ny\nz\nw\n").expect("a nested file to remove");
+    repository.commit_all("all three");
+
+    repository.write("one\ntwo\nthree\nfour\n");
+    std::fs::remove_file(&gone_root).expect("removing the root file");
+    std::fs::remove_dir_all(&folder).expect("removing the whole folder");
+
+    // Put the file whose parent directory is also gone first, so discovery
+    // has to walk past the missing folder.
+    let counts = counted_against_head(&[gone_nested.clone(), gone_root.clone(), repository.path()]);
+    assert_eq!(
+        counts.get(&gone_nested).copied(),
+        Some((0, 4)),
+        "{counts:?}"
+    );
+    assert_eq!(counts.get(&gone_root).copied(), Some((0, 2)), "{counts:?}");
+    assert_eq!(
+        counts.get(&repository.path()).copied(),
+        Some((1, 0)),
+        "{counts:?}"
+    );
+
+    let mut app = App::new(vec![Buffer::open(&repository.path()).expect("opening it")]);
+    app.working_directory_for_test(repository.directory());
+    support::lay_out(&mut app, 64, 16);
+    support::press_function(&mut app, 3);
+
+    let dump = support::render(&mut app, 64, 16);
+    let text = support::text_block(&dump);
+    let row = |name: &str| {
+        text.lines()
+            .find(|row| row.contains(name))
+            .unwrap_or_else(|| panic!("{name} is not in the list:\n{text}"))
+            .to_string()
+    };
+    assert!(
+        row("gone.rs").contains("+0 \u{2212}2"),
+        "{}",
+        row("gone.rs")
+    );
+    assert!(
+        row("inside.rs").contains("+0 \u{2212}4"),
+        "{}",
+        row("inside.rs")
+    );
+}
+
+/// A binary file on disk has no lines to count -- whether it is brand new or
+/// replaced a text file that was committed -- rather than claiming `+0 -0`
+/// or counting all committed lines as removed.
+///
+/// Broken deliberately by collapsing `std::fs::read` and `text_of` into
+/// `.unwrap_or_default()`: the new binary file reports `(0, 0)` and the
+/// overwritten text file reports `(0, 3)`.
+#[test]
+fn a_binary_file_on_disk_has_no_change_count() {
+    use obelus_git::counted_against_head;
+
+    let repository = Repository::new("binary-counts", "one\ntwo\nthree\n");
+    let fresh = repository.directory().join("image.bin");
+    std::fs::write(&fresh, [0x00, 0xff, 0xfe, 0xfd]).expect("a new binary file");
+    std::fs::write(repository.path(), [0x00, 0xff, 0xfe, 0xfd]).expect("overwritten with binary");
+
+    let counts = counted_against_head(&[fresh.clone(), repository.path()]);
+    assert_eq!(counts.get(&fresh), None, "new binary counted: {counts:?}");
+    assert_eq!(
+        counts.get(&repository.path()),
+        None,
+        "text replaced with binary counted: {counts:?}"
+    );
+}
+
+/// A newly initialised repository has no commits yet, so every text file in
+/// it is newly arrived and counted as all added rather than left without a
+/// count.
+///
+/// Broken deliberately by returning empty whenever `repository.head_tree()`
+/// errors: both the direct count and the list leave the file uncounted.
+#[test]
+fn a_repository_with_no_commits_yet_counts_its_files() {
+    use obelus_git::counted_against_head;
+
+    let directory =
+        std::env::temp_dir().join(format!("obelus-git-{}-unborn-counts", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let init = support::git()
+        .arg("-C")
+        .arg(&directory)
+        .args(["init", "--quiet", "--initial-branch=master"])
+        .status()
+        .expect("git init");
+    assert!(init.success(), "git init failed");
+    let config = support::git()
+        .arg("-C")
+        .arg(&directory)
+        .args(["config", "core.autocrlf", "false"])
+        .status()
+        .expect("git config");
+    assert!(config.success(), "git config failed");
+
+    let file = directory.join("first.rs");
+    std::fs::write(&file, "one\ntwo\nthree\n").expect("writing the first file");
+
+    let counts = counted_against_head(std::slice::from_ref(&file));
+    assert_eq!(counts.get(&file).copied(), Some((3, 0)), "{counts:?}");
+
+    let mut app = App::new(vec![Buffer::open(&file).expect("opening it")]);
+    app.working_directory_for_test(directory.clone());
+    support::lay_out(&mut app, 56, 16);
+    support::press_function(&mut app, 3);
+
+    let dump = support::render(&mut app, 56, 16);
+    let text = support::text_block(&dump);
+    let row = text
+        .lines()
+        .find(|row| row.contains("first.rs"))
+        .unwrap_or_else(|| panic!("first.rs is not in the list:\n{text}"));
+    assert!(row.contains("+3 \u{2212}0"), "{row}");
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A renamed file whose path fills the row still shows its change count at
+/// the right edge: its `<- old` detail is clipped out rather than pushing
+/// the cursor past the count's column.
+///
+/// Broken deliberately by dropping the `start < limit` check before drawing
+/// `item.detail` in `obelus_ui::picker`: `write_marked` returns `limit + 2`,
+/// which is past `offset`, and the `+3 -0` count vanishes.
+#[test]
+fn a_renamed_file_with_a_long_path_still_shows_its_count() {
+    let repository = Repository::new("renamed-long-count", "one\ntwo\nthree\n");
+    let nested = repository
+        .directory()
+        .join("a_very_long_directory_name")
+        .join("another_nested_folder");
+    std::fs::create_dir_all(&nested).expect("nested directory");
+    let destination = nested.join("renamed_target_file.rs");
+    repository.run(&[
+        "mv",
+        "file.rs",
+        "a_very_long_directory_name/another_nested_folder/renamed_target_file.rs",
+    ]);
+
+    let mut app = App::new(vec![Buffer::open(&destination).expect("opening it")]);
+    app.working_directory_for_test(repository.directory());
+    support::lay_out(&mut app, 56, 16);
+    support::press_function(&mut app, 3);
+
+    let dump = support::render(&mut app, 56, 16);
+    let text = support::text_block(&dump);
+    let row = text
+        .lines()
+        .find(|row| row.contains("renamed_target_file.rs"))
+        .unwrap_or_else(|| panic!("renamed file is not in the list:\n{text}"));
+    assert!(row.contains("+3 \u{2212}0"), "{row}");
+}
+
 /// A commit chosen from the project's history has no file under it, so the
 /// count beside it is the whole commit's -- which is what that row is. In a
 /// file's history the same number is about the file. Both answer the question

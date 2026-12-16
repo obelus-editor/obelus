@@ -1191,34 +1191,43 @@ impl PickerView<'_> {
         // after the same path: what is on screen is not simply the file at
         // this path, which is the one thing a reader must not walk past.
         if !version.is_empty() {
-            column = at(
-                cells,
-                inner,
-                column.saturating_add(2),
-                y,
-                version,
-                style.fg(self.theme.status_stale),
-                &Marked::plain(),
-            );
+            let start = column.saturating_add(2);
+            if start < limit {
+                column = at(
+                    cells,
+                    inner,
+                    start,
+                    y,
+                    version,
+                    style.fg(self.theme.status_stale),
+                    &Marked::plain(),
+                );
+            }
         }
 
         let dim = style.fg(self.theme.gutter);
         if let Some(detail) = &item.detail {
             // In the list's one column where it asked for one, and never over
-            // the label: a label cut short still ends before it.
+            // the label: a label cut short still ends before it. Only drawn
+            // when its start still lies inside `inner`: `write_marked` returns
+            // its starting column untouched when clipped out, which would
+            // push `column` past `limit` and suppress the count beside it.
             let from = self.picker.detail_column().map_or(column, |widest| {
                 column.max(label_at.saturating_add(u16::try_from(widest).unwrap_or(u16::MAX)))
             });
-            let in_detail = in_the_detail(item, matched);
-            column = at(
-                cells,
-                inner,
-                from.saturating_add(2),
-                y,
-                detail,
-                dim,
-                &marked_in_detail(&in_detail, self.theme, 0),
-            );
+            let start = from.saturating_add(2);
+            if start < limit {
+                let in_detail = in_the_detail(item, matched);
+                column = at(
+                    cells,
+                    inner,
+                    start,
+                    y,
+                    detail,
+                    dim,
+                    &marked_in_detail(&in_detail, self.theme, 0),
+                );
+            }
         }
 
         if !trailing.is_empty() {

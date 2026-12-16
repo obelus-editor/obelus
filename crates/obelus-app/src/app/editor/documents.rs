@@ -932,16 +932,16 @@ impl App {
                     picker.offering_hidden(None);
                 }
                 let root = self.working_directory.clone();
-                let mut rows: Vec<(String, obelus_git::Standing)> = self
+                let mut rows: Vec<(std::path::PathBuf, String, obelus_git::Standing)> = self
                     .files
                     .statuses
                     .iter()
-                    .map(|(path, standing)| (relative(path, &root), standing.clone()))
+                    .map(|(path, standing)| (path.clone(), relative(path, &root), standing.clone()))
                     .collect();
                 // By name, because the order git reports them in is the order
                 // it walked the tree, and a list that reorders itself between
                 // openings cannot be learned.
-                rows.sort_by(|left, right| left.0.cmp(&right.0));
+                rows.sort_by(|left, right| left.1.cmp(&right.1));
                 // How much each has changed, asked once for the whole list:
                 // opening the repository and resolving the head tree is most
                 // of the cost, and doing it per row would pay it as many
@@ -973,14 +973,14 @@ impl App {
                 let head = obelus_git::head_commit(&root);
                 let items = rows
                     .into_iter()
-                    .map(|(name, standing)| PickerItem {
+                    .map(|(path, name, standing)| PickerItem {
                         prose: false,
                         marker: None,
                         // What it did to the file, at the row's right-hand
                         // end: a list of changed files is read for which of
                         // them to look at first, and how much each moved is
                         // most of that answer.
-                        changed: counts.get(&root.join(&name)).copied(),
+                        changed: counts.get(&path).copied(),
                         icon: obelus_icons::enabled()
                             .then(|| obelus_icons::for_path(std::path::Path::new(&name))),
                         // A submodule is another repository at a path, and
