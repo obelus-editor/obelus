@@ -335,6 +335,72 @@ fn it_goes_back_to_the_row_and_not_to_the_name() {
     );
 }
 
+/// Opening the list lands on the file being read, not on an earlier row
+/// that happens to share its filename.
+///
+/// Half a Rust project's rows say `mod.rs`, and a directory can carry the
+/// same name as a file inside it: selecting by label lands on whichever of
+/// them comes first in the tree.
+///
+/// Broken deliberately by matching the current buffer's `file_name` through
+/// `Picker::prefer` in `refresh_listing`: the first `F1` on `src/lsp/mod.rs`
+/// once `src/app` is open lands on `src/app/mod.rs`, and `F1` on `app/app`
+/// lands on the `app` directory.
+#[test]
+fn opening_the_list_selects_the_current_file_by_path_not_name() {
+    use crossterm::event::KeyCode;
+    use obelus_app::app::App;
+    use obelus_buffer::{Buffer, DocumentId};
+    use obelus_component::picker::PickerValue;
+
+    let scratch = support::Scratch::new("tree-open-same-name");
+    let root = scratch.path();
+    for directory in ["app", "src/app", "src/lsp"] {
+        std::fs::create_dir_all(root.join(directory)).expect("making it");
+    }
+    for file in ["app/app", "src/app/mod.rs", "src/lsp/mod.rs"] {
+        std::fs::write(root.join(file), "").expect("writing it");
+    }
+
+    let mut app = App::new(vec![
+        Buffer::open(&root.join("src/app/mod.rs")).expect("opening first"),
+        Buffer::open(&root.join("src/lsp/mod.rs")).expect("opening second"),
+        Buffer::open(&root.join("app/app")).expect("opening third"),
+    ]);
+    app.working_directory_for_test(root.to_path_buf());
+    app.statuses_for_test(std::collections::HashMap::new());
+    support::lay_out(&mut app, 60, 18);
+
+    // Open once on `src/app/mod.rs` so `src/app` is expanded in the tree,
+    // then switch to `src/lsp/mod.rs` and open again: both `mod.rs` rows
+    // are visible, with `src/app/mod.rs` above `src/lsp/mod.rs`.
+    support::press_function(&mut app, 1);
+    assert_eq!(path_of(&app), std::path::Path::new("src/app/mod.rs"));
+    support::press(&mut app, KeyCode::Esc);
+
+    app.go_to_document_for_test(DocumentId::new(1));
+    support::press_function(&mut app, 1);
+    assert_eq!(
+        path_of(&app),
+        std::path::Path::new("src/lsp/mod.rs"),
+        "opening F1 selected an earlier file with the same name"
+    );
+    support::press(&mut app, KeyCode::Esc);
+
+    // And a file that shares its parent directory's name must select the
+    // file row rather than the directory row above it.
+    app.go_to_document_for_test(DocumentId::new(2));
+    support::press_function(&mut app, 1);
+    let selected = app
+        .picker()
+        .and_then(obelus_component::picker::Picker::selected_item)
+        .map(|item| &item.value);
+    assert!(
+        matches!(selected, Some(PickerValue::File(path)) if path == std::path::Path::new("app/app")),
+        "opening F1 selected the directory with the same name instead of the file: {selected:?}"
+    );
+}
+
 /// A press moves the selection, and a press on a row's arrow opens it.
 ///
 /// The lists Obelus draws over a file took no press at all. The wheel

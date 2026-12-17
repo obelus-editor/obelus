@@ -442,8 +442,7 @@ impl App {
     /// Opens every directory above the file being read.
     ///
     /// What "open on the file being read" means in a tree. The row itself
-    /// is selected by name once the rows exist, which is the picker's own
-    /// [`Picker::prefer`].
+    /// is selected by path once the rows exist (`refresh_listing`).
     fn reveal_current(&mut self) {
         let Some(path) = self
             .current_buffer()
@@ -843,39 +842,36 @@ impl App {
                 let rows = self.tree_rows();
                 let ignored = self.config().ignored_files;
                 let hidden = self.config().hidden_files;
-                let prefer = self
-                    .current_buffer()
-                    .and_then(|buffer| buffer.path().file_name())
-                    .map(|name| name.to_string_lossy().into_owned());
-                // Where the reader was before they typed, if that row is
-                // still in the tree. By its path rather than by its name,
-                // which is what the tree draws: half the rows in a project
-                // are called `mod.rs`.
+                // Where the reader was before they typed, or the file they
+                // are reading, if either row is in the tree. Both by path
+                // rather than by label: a tree draws only the filename, so
+                // half the rows in a project are called `mod.rs` and a
+                // directory can share a name with a file under it.
                 let back = self.files.stood_on.take().and_then(|path| {
                     rows.iter().position(|row| match &row.value {
                         PickerValue::File(at) | PickerValue::Directory(at) => *at == path,
                         _ => false,
                     })
                 });
+                let current = self.current_buffer().and_then(|buffer| {
+                    let path = buffer.path().strip_prefix(&self.working_directory).ok()?;
+                    rows.iter()
+                        .position(|row| matches!(&row.value, PickerValue::File(at) if at == path))
+                });
                 if let Some(picker) = self.picker.as_mut() {
                     picker.offering_ignored(Some(ignored));
                     picker.offering_hidden(Some(hidden));
                     // The same: the row a query's answer was on says
                     // nothing about where it is in the tree. What puts the
-                    // reader back is the name.
+                    // reader back is the path.
                     picker.replace(rows);
                     picker.when_empty(obelus_i18n::editing::no_files_in_this_folder());
-                    match back {
-                        // A query that came and went is not a reason to
-                        // move, so the row the reader left wins over the
-                        // file they have open -- which is only ever a guess
-                        // about where they would like to start.
-                        Some(row) => picker.select_row(row),
-                        None => {
-                            if let Some(prefer) = prefer {
-                                picker.prefer(prefer);
-                            }
-                        }
+                    // A query that came and went is not a reason to move,
+                    // so the row the reader left wins over the file they
+                    // have open -- which is only ever a guess about where
+                    // they would like to start.
+                    if let Some(row) = back.or(current) {
+                        picker.select_row(row);
                     }
                 }
             }

@@ -768,16 +768,25 @@ impl App {
                 chosen.as_deref() == Some(value.id.as_str()),
             )
         }));
+        let current = match chosen.as_deref() {
+            None => Some(0),
+            Some(id) => offer
+                .values
+                .iter()
+                .position(|value| value.id == id)
+                .map(|at| at + 1),
+        };
         let mut picker = Picker::new(items, PickerLayout::Compact { rows: COMPACT_ROWS });
         picker.before_typing(obelus_i18n::editing::filter_values());
         picker.ask(&offer.name);
         picker.when_empty(obelus_i18n::picker::nothing_to_choose_from());
         // Opened on what it is on, so the list starts by saying where the
-        // reader is rather than at whatever happens to be first.
-        picker.prefer(match &chosen {
-            None => obelus_i18n::settings_page::agents_own().to_string(),
-            Some(value) => offer.name_of(value).unwrap_or(value).to_string(),
-        });
+        // reader is rather than at whatever happens to be first. By row
+        // rather than by label, so an agent value sharing a display name
+        // with another (or with "Agent's own") still lands on the right id.
+        if let Some(current) = current {
+            picker.select_row(current);
+        }
         self.show_list(picker);
     }
 

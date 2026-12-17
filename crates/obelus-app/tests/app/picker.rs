@@ -3327,6 +3327,109 @@ fn the_outline_lists_what_a_file_defines_and_colours_it() {
     );
 }
 
+/// An outline with repeated symbol names opens on the one the cursor is in,
+/// not the first symbol in the file with that name -- both from the syntax
+/// tree and from a language server.
+///
+/// Broken deliberately by returning the symbol's name from `nearest_symbol`
+/// and passing it to `Picker::prefer` in `outline_from_tree` and
+/// `on_outline`: both open on `First::new` (line 2) instead of
+/// `Second::new` (line 7).
+#[test]
+fn the_outline_opens_on_the_right_symbol_when_names_repeat() {
+    use obelus_component::picker::PickerValue;
+    use obelus_syntax::LanguageId;
+    use serde_json::json;
+
+    let scratch = support::Scratch::new("outline-same-name");
+    let path = scratch.path().join("lib.rs");
+    std::fs::write(
+        &path,
+        concat!(
+            "struct First;\n",
+            "impl First {\n",
+            "    fn new() -> Self {\n",
+            "        Self\n",
+            "    }\n",
+            "}\n",
+            "struct Second;\n",
+            "impl Second {\n",
+            "    fn new() -> Self {\n",
+            "        Self\n",
+            "    }\n",
+            "}\n",
+        ),
+    )
+    .expect("writing it");
+
+    // Syntax-tree outline: cursor inside `Second::new` (line 9, 0-based).
+    let mut app = App::new(vec![obelus_buffer::Buffer::open(&path).expect("opening")]);
+    app.working_directory_for_test(scratch.path().to_path_buf());
+    support::lay_out(&mut app, 60, 24);
+    for _ in 0..9 {
+        press(&mut app, KeyCode::Down);
+    }
+    press_function(&mut app, 7);
+    let selected_line = match app
+        .picker()
+        .and_then(|picker| picker.selected_item())
+        .map(|item| &item.value)
+    {
+        Some(PickerValue::Place { line, .. }) => Some(*line),
+        other => panic!("outline row names no place: {other:?}"),
+    };
+    assert_eq!(
+        selected_line,
+        Some(8),
+        "syntax-tree outline opened on the first `new` instead of the one the cursor is in"
+    );
+
+    // Language-server outline (`on_outline`): same file, cursor on line 9.
+    press(&mut app, KeyCode::Esc);
+    let (sender, heard) = obelus_app::event::channel();
+    app.events_for_test(sender);
+    assert!(
+        app.stand_in_server_for_test(LanguageId::Rust, support::cat()),
+        "the stand-in server would not start"
+    );
+    app.declared_for_test(LanguageId::Rust, json!({ "documentSymbolProvider": true }));
+    press_function(&mut app, 7);
+    let asked = support::heard_requests(&heard, "textDocument/documentSymbol", 1);
+    let id = asked[0]["id"].as_i64().expect("a request id");
+    let symbol = |name: &str, line: u32| {
+        json!({
+            "name": name,
+            "kind": 6,
+            "range": {
+                "start": { "line": line, "character": 4 },
+                "end": { "line": line + 2, "character": 5 }
+            },
+            "selectionRange": {
+                "start": { "line": line, "character": 7 },
+                "end": { "line": line, "character": 10 }
+            }
+        })
+    };
+    app.answer_for_test(
+        LanguageId::Rust,
+        id,
+        Ok(json!([symbol("new", 2), symbol("new", 8)])),
+    );
+    let selected_line = match app
+        .picker()
+        .and_then(|picker| picker.selected_item())
+        .map(|item| &item.value)
+    {
+        Some(PickerValue::Place { line, .. }) => Some(*line),
+        other => panic!("server outline row names no place: {other:?}"),
+    };
+    assert_eq!(
+        selected_line,
+        Some(8),
+        "server outline opened on the first `new` instead of the one the cursor is in"
+    );
+}
+
 /// Nesting shows as indentation. `mod tests` is a definition and the tests
 /// inside it are inside it, so their rows start further right -- which is
 /// the whole of what makes an outline a tree rather than a list.
