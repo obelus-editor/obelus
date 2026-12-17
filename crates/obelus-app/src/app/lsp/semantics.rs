@@ -1595,9 +1595,10 @@ impl App {
         });
         // On the symbol the cursor is in, or the nearest one above it, which
         // is the answer to "where am I" that an outline is usually opened to
-        // ask.
+        // ask. By row rather than by name, so repeated names (`new`, `fmt`,
+        // `default`) still land on the one the cursor is in.
         if let Some(here) = nearest_symbol(&symbols, self.current_buffer().map(Buffer::cursor)) {
-            picker.prefer(here);
+            picker.select_row(here);
         }
         picker.is_outline_of(path);
         picker.previews();
@@ -1697,14 +1698,18 @@ impl App {
             .and_then(|cursor| {
                 symbols
                     .iter()
-                    .rfind(|symbol| symbol.line as usize <= cursor.line.get())
-            })
-            .map(|symbol| symbol.name.clone());
+                    .rposition(|symbol| symbol.line as usize <= cursor.line.get())
+            });
         if let Some(picker) = self.picker.as_mut() {
             picker.replace(items);
             picker.when_empty(obelus_i18n::language_server::no_symbols_in_this_file());
-            if let Some(here) = here {
-                picker.prefer(here);
+            // Only while nothing has been typed: a reader who started
+            // filtering while the server was answering wants the top match
+            // for their query, not a jump back to where the cursor sat.
+            if picker.query().is_empty()
+                && let Some(here) = here
+            {
+                picker.select_row(here);
             }
         }
     }
@@ -2763,20 +2768,20 @@ pub(in crate::app) enum Asked {
     },
 }
 
-/// The name of the symbol the cursor is in, or the last one before it.
+/// The row of the symbol the cursor is in, or the last one before it.
 ///
 /// "Where am I in this file" is what an outline is usually opened to ask, and
 /// a list that opens at the top answers "at the beginning", which is almost
-/// never true.
+/// never true. By row index rather than by name, so repeated symbol names
+/// land on the occurrence the cursor is in rather than the first one.
 pub(in crate::app) fn nearest_symbol(
     symbols: &[tags::Symbol],
     cursor: Option<Cursor>,
-) -> Option<String> {
+) -> Option<usize> {
     let cursor = cursor?;
     symbols
         .iter()
-        .rfind(|symbol| symbol.line <= cursor.line)
-        .map(|symbol| symbol.name.clone())
+        .rposition(|symbol| symbol.line <= cursor.line)
 }
 
 /// One row per place, in the shape a search's rows have.

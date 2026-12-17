@@ -3223,6 +3223,66 @@ fn a_settings_values_are_a_list_and_the_agent_answers_with_all_of_them() {
     );
 }
 
+/// Opening a conversation setting's choices lands on the current id even
+/// when an earlier choice shares its display name.
+///
+/// Broken deliberately by matching `setting.current_name()` through
+/// `Picker::prefer` in `open_agent_setting`: opening the list when `fast-2`
+/// is current lands on `fast-1` instead.
+#[test]
+fn opening_an_agent_setting_selects_by_id_not_label() {
+    use obelus_agent::acp;
+    use obelus_component::picker::PickerValue;
+
+    let (mut app, events) = talking();
+    pump(&mut app, &events, "the session", |app| {
+        app.talking() == obelus_agent::Talking::Ready
+    });
+    app.handle(Event::Agent(obelus_agent::Event::Acp(
+        acp::Incoming::Update {
+            session: acp::SessionId::new("s-1"),
+            update: acp::Update::Settings(vec![acp::Setting {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                about: None,
+                values: vec![
+                    acp::Value {
+                        id: "fast-1".to_string(),
+                        name: "Fast".to_string(),
+                        about: None,
+                    },
+                    acp::Value {
+                        id: "fast-2".to_string(),
+                        name: "Fast".to_string(),
+                        about: None,
+                    },
+                ],
+                current: "fast-2".to_string(),
+                kind: acp::Kind::Select,
+                category: acp::Category::Model,
+                legacy: false,
+            }]),
+        },
+    )));
+    support::lay_out(&mut app, WIDTH, HEIGHT);
+
+    // Down to the settings row, right past the mode to `model`, and open it.
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Right);
+    support::press(&mut app, KeyCode::Enter);
+    let selected = app
+        .picker()
+        .and_then(|picker| picker.selected_item())
+        .map(|item| &item.value);
+    assert!(
+        matches!(
+            selected,
+            Some(PickerValue::AgentValue { value, .. }) if value == "fast-2"
+        ),
+        "the setting picker opened on the wrong id: {selected:?}"
+    );
+}
+
 /// A permission question says what it is actually about to do, above the
 /// answers.
 ///

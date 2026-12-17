@@ -1964,7 +1964,10 @@ impl App {
         };
         let setting = &setting;
         let question = setting.name.clone();
-        let current = setting.current_name().map(str::to_string);
+        let current = setting
+            .values
+            .iter()
+            .position(|value| value.id == setting.current);
         let items = setting
             .values
             .iter()
@@ -2001,8 +2004,10 @@ impl App {
         picker.when_empty(obelus_i18n::picker::nothing_to_choose_from());
         // Opened on what it is already on, so the list starts by saying
         // where the reader is rather than at whatever happens to be first.
+        // By row rather than by label: values are keyed on id, and an agent
+        // may give two values the same display name.
         if let Some(current) = current {
-            picker.prefer(current);
+            picker.select_row(current);
         }
         self.show_list(picker);
     }

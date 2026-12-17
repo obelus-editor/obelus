@@ -3959,6 +3959,48 @@ fn choosing_what_a_conversation_starts_on_is_written_down_and_can_be_undone() {
     );
 }
 
+/// Opening an agent default's choices lands on the chosen id even when
+/// another choice shares its display name.
+///
+/// Broken deliberately by matching the chosen value's display name through
+/// `Picker::prefer` in `open_agent_default`: opening the list when `fast-2`
+/// is chosen lands on `fast-1` instead.
+#[test]
+fn opening_an_agent_default_selects_by_id_not_label() {
+    use obelus_component::picker::PickerValue;
+
+    let _turn = crate::turn();
+    let (_scratch, mut app) = with_an_agent(
+        "agent-choose-same-label",
+        &[offered(
+            "way",
+            "Way of working",
+            &[("fast-1", "Fast"), ("fast-2", "Fast")],
+        )],
+    );
+
+    support::type_text(&mut app, "way");
+    support::press(&mut app, KeyCode::Enter);
+    // Row 0 is "Agent's own", row 1 is `fast-1`, row 2 is `fast-2`.
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Down);
+    support::press(&mut app, KeyCode::Enter);
+
+    // Open the choices again: it must land on `fast-2`, not `fast-1`.
+    support::press(&mut app, KeyCode::Enter);
+    let selected = app
+        .picker()
+        .and_then(|picker| picker.selected_item())
+        .map(|item| &item.value);
+    assert!(
+        matches!(
+            selected,
+            Some(PickerValue::AgentDefault { value: Some(id), .. }) if id == "fast-2"
+        ),
+        "the choices opened on the wrong id: {selected:?}"
+    );
+}
+
 /// The project's page has no group for the agent.
 ///
 /// What an agent starts on is the reader's alone, for the reason the agent
