@@ -80,6 +80,16 @@ pub enum PromptKind {
         /// Which variable.
         name: String,
     },
+    /// The arguments an agent is started with after its own, as one line.
+    ///
+    /// The agent carried for the variable's reason.
+    Arguments {
+        /// Which agent, by its id.
+        agent: String,
+        /// Whether this is being asked again because the last line left a
+        /// quote open, said in the question for the variable's reason.
+        again: bool,
+    },
 }
 
 impl PromptKind {
@@ -96,6 +106,8 @@ impl PromptKind {
             }
             Self::VariableName { again: false, .. } => obelus_i18n::prompt::new_variable(),
             Self::VariableName { again: true, .. } => obelus_i18n::prompt::not_a_digit(),
+            Self::Arguments { again: false, .. } => obelus_i18n::prompt::arguments(),
+            Self::Arguments { again: true, .. } => obelus_i18n::prompt::unclosed_quote(),
             Self::Line => obelus_i18n::prompt::line(),
             Self::Server => obelus_i18n::prompt::server(),
             Self::ServerKey { .. } => obelus_i18n::prompt::server_key(),
@@ -144,8 +156,10 @@ impl PromptKind {
             // which is the one place that knows it is first.
             Self::VariableName { .. } => character.is_ascii_alphanumeric() || character == '_',
             // A value may be anything a line can hold: a path with a blank
-            // in it is a value.
-            Self::Variable { .. } => character != '\n' && character != '\r',
+            // in it is a value. And a line of arguments is a line.
+            Self::Variable { .. } | Self::Arguments { .. } => {
+                character != '\n' && character != '\r'
+            }
         }
     }
 
@@ -162,7 +176,9 @@ impl PromptKind {
             Self::Told(_) | Self::Server | Self::ServerKey { .. } => {
                 |character| !character.is_whitespace()
             }
-            Self::Variable { .. } => |character| character != '\n' && character != '\r',
+            Self::Variable { .. } | Self::Arguments { .. } => {
+                |character| character != '\n' && character != '\r'
+            }
             Self::VariableName { .. } => {
                 |character| character.is_ascii_alphanumeric() || character == '_'
             }

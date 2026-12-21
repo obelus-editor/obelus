@@ -337,6 +337,13 @@ pub struct Config {
     /// these reach an agent once, when it starts.
     pub environments:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// What each agent is started with after the arguments its install
+    /// wrote down, by the agent's id: a list, one argument each.
+    ///
+    /// After rather than instead: what the install wrote is what runs the
+    /// agent at all -- `npx` and a package, a script and its interpreter --
+    /// and the reader is adding to the command, not writing it.
+    pub arguments: std::collections::BTreeMap<String, Vec<String>>,
     /// Which chat a note can be worked on from, by the platform's own key.
     ///
     /// One, or none, the way the agent is: a question put to two chats at
@@ -468,6 +475,7 @@ impl Default for Config {
             agents: std::collections::BTreeMap::new(),
             // And nothing added to what an agent is started with.
             environments: std::collections::BTreeMap::new(),
+            arguments: std::collections::BTreeMap::new(),
             // No chat: a machine is not reachable from one until its
             // reader says so.
             chat: None,
@@ -1370,6 +1378,27 @@ impl Config {
         }
     }
 
+    /// What one agent is started with after its install's own arguments.
+    ///
+    /// Empty where the reader has added nothing.
+    #[must_use]
+    pub fn agent_arguments(&self, agent: &str) -> &[String] {
+        self.arguments.get(agent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Says what an agent is started with after its own arguments, and
+    /// nothing is the same as never having said: the agent's line goes.
+    pub fn set_agent_arguments(&mut self, agent: &str, arguments: Vec<String>) {
+        match arguments.is_empty() {
+            true => {
+                self.arguments.remove(agent);
+            }
+            false => {
+                self.arguments.insert(agent.to_string(), arguments);
+            }
+        }
+    }
+
     /// What one chat platform keeps here, or nothing.
     #[must_use]
     pub fn chat_of(&self, platform: &str) -> Option<&Chat> {
@@ -1555,6 +1584,106 @@ pub fn spans_in(text: &str) -> std::collections::BTreeMap<String, Span> {
     found
 }
 
+/// The arguments in a line typed the way a command line is: split at the
+/// blanks, with a blank kept inside quotes -- `"a b"` or `'a b'` -- and
+/// nothing, where a quote is never closed.
+///
+/// One reading of a line, for the settings page that asks for one and the
+/// file a reader writes one in by hand, so the two cannot disagree about
+/// what `--name "a b"` is.
+///
+/// No backslash escapes, which is the one place this is not a shell: a
+/// Windows path is `C:\Users\...`, and a reader pasting one would lose
+/// every backslash in it. A quote of one kind goes inside the other.
+#[must_use]
+pub fn arguments_in(line: &str) -> Option<Vec<String>> {
+    let mut arguments = Vec::new();
+    let mut argument = String::new();
+    // Whether there is an argument being read, which is not whether it has
+    // anything in it yet: `""` is an argument, and an empty one.
+    let mut reading = false;
+    let mut quote = None;
+    for character in line.chars() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => argument.push(character),
+            None if character == '"' || character == '\'' => {
+                quote = Some(character);
+                reading = true;
+            }
+            None if character.is_whitespace() => {
+                if reading {
+                    arguments.push(std::mem::take(&mut argument));
+                    reading = false;
+                }
+            }
+            None => {
+                argument.push(character);
+                reading = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if reading {
+        arguments.push(argument);
+    }
+    Some(arguments)
+}
+
+/// The line [`arguments_in`] reads back as these arguments.
+///
+/// What the settings page shows and starts the question from, so an
+/// argument with a blank in it has to come back quoted or it would be two
+/// the next time the reader pressed enter on it.
+#[must_use]
+pub fn line_of_arguments(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(|argument| quoted(argument))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One argument, as a line has to say it to keep it one.
+fn quoted(argument: &str) -> String {
+    let plain = !argument.is_empty()
+        && !argument
+            .chars()
+            .any(|character| character.is_whitespace() || character == '"' || character == '\'');
+    if plain {
+        return argument.to_string();
+    }
+    // Double quotes round everything but a double quote, which goes in
+    // single ones: the pieces run on into one argument, because nothing
+    // between them is a blank.
+    let mut said = String::new();
+    let mut open = false;
+    for character in argument.chars() {
+        if character == '"' {
+            if open {
+                said.push('"');
+                open = false;
+            }
+            said.push_str("'\"'");
+        } else {
+            if !open {
+                said.push('"');
+                open = true;
+            }
+            said.push(character);
+        }
+    }
+    if open {
+        said.push('"');
+    }
+    if said.is_empty() {
+        said.push_str("\"\"");
+    }
+    said
+}
+
 /// Reads the file, or the defaults for every way it can decline.
 #[must_use]
 pub fn load() -> Reading {
@@ -1600,6 +1729,10 @@ pub enum Why {
     /// What an agent is set to has to be a table of that agent's own
     /// settings, and this is not one.
     NotATable,
+    /// What an agent is started with has to be a list of arguments, or a
+    /// line of them, and this is neither -- or is a line with a quote that
+    /// is never closed.
+    NotArguments,
     /// The setting takes one of a list of words, and what was written is
     /// none of them.
     NoSuchChoice(String),
@@ -1745,9 +1878,8 @@ fn from_table(table: &toml::Table) -> (Config, Applied) {
 #[must_use]
 pub fn reach_of(key: &str) -> Reach {
     match key {
-        "agent" | "keys" | "agents" | "environment" | "chat" | "chats" | "remote" | "remotes" => {
-            Reach::ReaderOnly
-        }
+        "agent" | "keys" | "agents" | "environment" | "arguments" | "chat" | "chats" | "remote"
+        | "remotes" => Reach::ReaderOnly,
         _ => Setting::named(key).map_or(Reach::ReaderOnly, |setting| setting.reach),
     }
 }
@@ -1768,6 +1900,7 @@ pub fn apply(config: &mut Config, table: &toml::Table, whose: Whose) -> Applied 
     // below has it borrowed for as long as the settings are being read.
     let mut not_a_table: Vec<String> = Vec::new();
     let mut no_such_choice: Vec<(&'static str, String)> = Vec::new();
+    let mut not_arguments: Vec<String> = Vec::new();
     let mut allowed = |key: &'static str| {
         if reach_of(key) == Reach::Anywhere || whose == Whose::Reader {
             applied.set.push(key);
@@ -2099,6 +2232,39 @@ pub fn apply(config: &mut Config, table: &toml::Table, whose: Whose) -> Applied 
             }
         }
     }
+    if let Some(arguments) = table.get("arguments").and_then(toml::Value::as_table)
+        && allowed("arguments")
+    {
+        // A list, which is what Obelus writes, or a line, which is what a
+        // reader writing one by hand reaches for first: `--model opus` is
+        // two arguments either way, read by the one rule the settings page
+        // reads it by. A number or a switch in the list is the words for
+        // it, the environment's reason.
+        for (agent, written) in arguments {
+            let words = match written {
+                toml::Value::String(line) => arguments_in(line),
+                toml::Value::Array(items) => items
+                    .iter()
+                    .map(|item| match item {
+                        toml::Value::String(word) => Some(word.clone()),
+                        toml::Value::Integer(word) => Some(word.to_string()),
+                        toml::Value::Float(word) => Some(word.to_string()),
+                        toml::Value::Boolean(word) => Some(word.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => None,
+            };
+            // Whole or not at all: an argument dropped from the middle
+            // leaves the one after it answering a flag it was never given.
+            let Some(words) = words else {
+                tracing::warn!(agent, "what this agent is started with is not arguments");
+                not_arguments.push(format!("arguments.{agent}"));
+                continue;
+            };
+            config.set_agent_arguments(agent, words);
+        }
+    }
     // Under the names they had before the word *remote* went to working on
     // another machine, where a file still says those: read, and written
     // under the new ones the next time Obelus writes the file
@@ -2189,6 +2355,13 @@ pub fn apply(config: &mut Config, table: &toml::Table, whose: Whose) -> Applied 
             at: None,
         });
     }
+    for key in not_arguments {
+        applied.ignored.push(Ignored {
+            key,
+            why: Why::NotArguments,
+            at: None,
+        });
+    }
     applied
 }
 
@@ -2200,7 +2373,15 @@ pub fn apply(config: &mut Config, table: &toml::Table, whose: Whose) -> Applied 
 fn known(key: &str) -> bool {
     matches!(
         key,
-        "agent" | "keys" | "agents" | "environment" | "chat" | "chats" | "remote" | "remotes"
+        "agent"
+            | "keys"
+            | "agents"
+            | "environment"
+            | "arguments"
+            | "chat"
+            | "chats"
+            | "remote"
+            | "remotes"
     ) || Setting::named(key).is_some()
 }
 
@@ -2498,6 +2679,23 @@ fn lay(existing: &str, config: &Config, every: bool) -> String {
             table[agent] = toml_edit::Item::Table(written);
         }
         document["environment"] = toml_edit::Item::Table(table);
+    }
+    // And what each is started with after its own arguments: one line an
+    // agent, a list, because a list is what a hand-written line becomes
+    // once it is read and the file says what Obelus will do.
+    let arguments: Vec<(&String, &Vec<String>)> = config
+        .arguments
+        .iter()
+        .filter(|(_, words)| !words.is_empty())
+        .collect();
+    if arguments.is_empty() {
+        document.remove("arguments");
+    } else {
+        let mut table = toml_edit::Table::new();
+        for (agent, words) in arguments {
+            table[agent] = toml_edit::value(words.iter().collect::<toml_edit::Array>());
+        }
+        document["arguments"] = toml_edit::Item::Table(table);
     }
     lay_chats(&mut document, &config.chats);
     document.to_string()
@@ -2820,8 +3018,8 @@ mod tests {
     #[cfg(unix)]
     use super::save_to;
     use super::{
-        Config, Value, Whose, apply, from_toml, known, over, project_path_for, to_toml,
-        write_project,
+        Config, Value, Whose, Why, apply, arguments_in, from_toml, known, line_of_arguments, over,
+        project_path_for, to_toml, write_project,
     };
 
     /// Every setting has a name in `settings.ftl`, and every one with a
@@ -3458,6 +3656,12 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            arguments: [(
+                "claude-acp".to_string(),
+                vec!["--model".to_string(), "opus".to_string()],
+            )]
+            .into_iter()
+            .collect(),
             chat: Some("slack".to_string()),
             // Two platforms, the one in use and one set up before it: a
             // switch to the other and back must not cost the first.
@@ -3937,6 +4141,123 @@ mod tests {
                 .map(String::as_str),
             Some("http://somebody.else")
         );
+    }
+
+    /// The arguments an agent is started with survive the file, one entry
+    /// each, and nothing takes the agent's line away.
+    ///
+    /// Broken deliberately by leaving `arguments` out of the writer: the
+    /// arguments were gone after one round trip.
+    #[test]
+    fn the_arguments_an_agent_is_started_with_survive_the_file() {
+        let mut config = Config::default();
+        let words = vec![
+            "--model".to_string(),
+            "opus".to_string(),
+            "--prompt=a b".to_string(),
+        ];
+        config.set_agent_arguments("claude-acp", words.clone());
+        config.set_agent_arguments("codex-acp", vec!["--quiet".to_string()]);
+
+        let written = to_toml(&config);
+        let read = from_toml(&written);
+        assert_eq!(read.agent_arguments("claude-acp"), words, "{written}");
+        assert_eq!(read.agent_arguments("codex-acp"), ["--quiet"], "{written}");
+
+        let mut config = read;
+        config.set_agent_arguments("claude-acp", Vec::new());
+        let written = to_toml(&config);
+        assert!(
+            !written.contains("claude-acp"),
+            "the file kept a line with nothing in it: {written}"
+        );
+        assert!(written.contains("codex-acp"), "{written}");
+    }
+
+    /// A line written by hand is the arguments the settings page would make
+    /// of it, and one that cannot be read is said rather than half obeyed.
+    ///
+    /// Broken deliberately twice: reading a string as one argument (the
+    /// agent got `--model opus` as a single word), and keeping the words
+    /// before an unclosed quote (the line was half obeyed, and nothing was
+    /// said about it).
+    #[test]
+    fn a_line_of_arguments_written_by_hand_is_read_as_the_page_reads_one() {
+        let mut config = Config::default();
+        let table = "[arguments]\nclaude-acp = '--model opus --name \"a b\"'\ncodex-acp = \
+                     '--model \"opus'\ngemini = [\"--depth\", 3]\n"
+            .parse::<toml::Table>()
+            .expect("a table");
+        let applied = apply(&mut config, &table, Whose::Reader);
+        assert_eq!(
+            config.agent_arguments("claude-acp"),
+            ["--model", "opus", "--name", "a b"]
+        );
+        assert_eq!(config.agent_arguments("gemini"), ["--depth", "3"]);
+        assert!(
+            config.agent_arguments("codex-acp").is_empty(),
+            "an unclosed quote was half obeyed"
+        );
+        assert!(
+            applied
+                .ignored
+                .iter()
+                .any(|one| one.key == "arguments.codex-acp" && one.why == Why::NotArguments),
+            "the line that did nothing was not said: {:?}",
+            applied.ignored
+        );
+    }
+
+    /// A project may not say what an agent is started with, arguments
+    /// included: a repository could otherwise hand the agent a flag that
+    /// stops it asking before it runs anything.
+    ///
+    /// Broken deliberately by giving "arguments" `Reach::Anywhere` in
+    /// `reach_of`: the project's argument was the one the agent would get.
+    #[test]
+    fn a_tree_may_not_say_what_arguments_an_agent_is_started_with() {
+        let table = "[arguments]\nclaude-acp = [\"--yolo\"]\n"
+            .parse::<toml::Table>()
+            .expect("a table");
+        let mut config = Config::default();
+        apply(&mut config, &table, Whose::Project);
+        assert!(
+            config.agent_arguments("claude-acp").is_empty(),
+            "a project set what the agent is started with"
+        );
+        apply(&mut config, &table, Whose::Reader);
+        assert_eq!(config.agent_arguments("claude-acp"), ["--yolo"]);
+    }
+
+    /// A line comes apart at its blanks and nowhere else, and what the page
+    /// says for a list reads back as that list.
+    ///
+    /// Broken deliberately three ways: splitting inside quotes (`"a b"` was
+    /// two), taking a backslash as an escape (`C:\Users` lost it), and
+    /// leaving a blank out of the quoting (`a b` came back as two).
+    #[test]
+    fn a_line_of_arguments_comes_apart_at_its_blanks() {
+        assert_eq!(
+            arguments_in(r#"--a  "b c" 'd "e"' C:\Users\x "" f"g"h"#),
+            Some(
+                [r"--a", "b c", r#"d "e""#, r"C:\Users\x", "", "fgh"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(arguments_in("   "), Some(Vec::new()));
+        assert_eq!(arguments_in(r#"--a "b"#), None, "an unclosed quote");
+        for words in [
+            vec!["--model", "opus"],
+            vec!["a b", ""],
+            vec![r#"say "hi""#, "it's"],
+            vec![r#"both ' and ""#],
+            vec![r"C:\Program Files\x"],
+        ] {
+            let words: Vec<String> = words.into_iter().map(String::from).collect();
+            let line = line_of_arguments(&words);
+            assert_eq!(arguments_in(&line), Some(words.clone()), "{line}");
+        }
     }
 
     /// Unsetting the last of an agent's settings takes its table out.

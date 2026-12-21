@@ -161,6 +161,11 @@ pub enum SettingsOutcome {
     },
     /// The reader is adding a variable to this active agent's environment.
     AddVariable(String),
+    /// The arguments this active agent is started with want changing, by
+    /// its registry id.
+    EditArguments(String),
+    /// And should go, leaving what it was installed with.
+    ClearArguments(String),
     /// One of them should go, by its name.
     RemoveVariable {
         /// Which agent, by its registry id.
@@ -408,6 +413,9 @@ pub struct Offering {
     pub silence: Option<String>,
     /// What the reader has added to what it is started with, by name.
     pub environment: Vec<(String, String)>,
+    /// And the arguments they added after its own, as the one line they
+    /// are typed in -- empty where they added none.
+    pub arguments: String,
 }
 
 /// One row of the settings page, and the heading it sits under if it opens
@@ -451,6 +459,18 @@ pub enum Shown<'a> {
         /// The heading it opens -- the platform's name, or Obelus's word for
         /// none -- where it is the first row.
         opens: Option<&'static str>,
+    },
+    /// The arguments the active agent is started with after its own, first
+    /// in the group of what it is started with: they reach the process at
+    /// the moment its variables do, and not at its settings'.
+    Arguments {
+        /// Which agent, by its registry id.
+        agent_id: &'a str,
+        /// The line they are typed in, empty for none.
+        line: &'a str,
+        /// The agent whose group this row opens the heading of, which it
+        /// does unless the query left it out.
+        opens: Option<&'a str>,
     },
     /// One of the variables the active agent is started with.
     ///
@@ -502,6 +522,7 @@ impl Shown<'_> {
             Self::Agent { .. }
             | Self::Silent { .. }
             | Self::Bot { .. }
+            | Self::Arguments { .. }
             | Self::Variable { .. }
             | Self::AddVariable { .. } => None,
         }
@@ -513,6 +534,7 @@ impl Shown<'_> {
         match self {
             Self::Obelus { setting, .. } => setting.name(),
             Self::Agent { offer, .. } => &offer.name,
+            Self::Arguments { .. } => obelus_i18n::settings_page::arguments(),
             Self::Variable { name, .. } => name,
             Self::AddVariable { .. } => obelus_i18n::settings_page::add_a_variable(),
             Self::Silent { .. } => "",
@@ -537,6 +559,9 @@ impl Shown<'_> {
             // a proxy's address or a token cut down to that is a value the
             // reader cannot check.
             Self::Variable { value, .. } => value,
+            // The line itself, whole, for the variable's reason.
+            Self::Arguments { line: "", .. } => obelus_i18n::settings_page::no_arguments(),
+            Self::Arguments { line, .. } => line,
             Self::AddVariable { .. } => obelus_i18n::settings_page::add_a_variable_about(),
             Self::Silent { saying, .. } => saying,
             Self::Bot { row, .. } => match row {
@@ -565,6 +590,7 @@ impl Shown<'_> {
             Self::Obelus { .. }
             | Self::Silent { .. }
             | Self::Bot { .. }
+            | Self::Arguments { .. }
             | Self::Variable { .. }
             | Self::AddVariable { .. } => None,
             // A choice the agent has stopped offering is a line in the
@@ -1397,6 +1423,17 @@ impl Settings {
             // agent's: an agent that never answered can still be given a proxy
             // to answer through.
             let mut opens = Some(offering.name.as_str());
+            if query.is_empty()
+                || obelus_i18n::settings_page::arguments()
+                    .to_lowercase()
+                    .contains(&query)
+            {
+                rows.push(Shown::Arguments {
+                    agent_id: &offering.id,
+                    line: &offering.arguments,
+                    opens: opens.take(),
+                });
+            }
             for (name, value) in &offering.environment {
                 if !(query.is_empty() || name.to_lowercase().contains(&query)) {
                     continue;
@@ -2000,6 +2037,14 @@ impl Settings {
             {
                 SettingsOutcome::AddVariable((*agent_id).to_string())
             }
+            // The arguments are changed as the one line they are typed in.
+            KeyCode::Enter
+                if bare
+                    && let Some(Shown::Arguments { agent_id, .. }) =
+                        rows.get(self.window.focus()) =>
+            {
+                SettingsOutcome::EditArguments((*agent_id).to_string())
+            }
             KeyCode::Enter if bare => {
                 match rows.get(self.window.focus()).and_then(Shown::setting) {
                     Some(setting) => self.change(setting, config),
@@ -2046,6 +2091,18 @@ impl Settings {
                 SettingsOutcome::RemoveVariable {
                     agent: (*agent_id).to_string(),
                     name: (*name).to_string(),
+                }
+            }
+            // And the arguments taken away, where there are any: what is
+            // left is what the agent was installed with.
+            KeyCode::Delete | KeyCode::Backspace
+                if self.query.leaves_to_the_row(key)
+                    && let Some(Shown::Arguments { agent_id, line, .. }) =
+                        rows.get(self.window.focus()) =>
+            {
+                match line.is_empty() {
+                    true => SettingsOutcome::Consumed,
+                    false => SettingsOutcome::ClearArguments((*agent_id).to_string()),
                 }
             }
             // A field the reader set, forgotten: what `delete` means
@@ -2342,9 +2399,9 @@ impl Settings {
             Shown::Obelus { opens, .. } => u16::from(opens.is_some()) * 2,
             Shown::Agent { opens, .. } => u16::from(opens.is_some()) * HEADING_ROWS,
             Shown::Silent { .. } => HEADING_ROWS,
-            Shown::Variable { opens, .. } | Shown::AddVariable { opens, .. } => {
-                u16::from(opens.is_some()) * HEADING_ROWS
-            }
+            Shown::Arguments { opens, .. }
+            | Shown::Variable { opens, .. }
+            | Shown::AddVariable { opens, .. } => u16::from(opens.is_some()) * HEADING_ROWS,
             Shown::Bot { opens, .. } => u16::from(opens.is_some()) * 2,
         };
         // A row with no name is its prose and the blank after it: there is

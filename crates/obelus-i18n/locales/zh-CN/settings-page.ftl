@@ -50,6 +50,7 @@ cancel-about = 保持原来的数字
 remove = 删除
 remove-key-about = 删除这个快捷键
 remove-variable-about = 删除这个环境变量
+remove-arguments-about = 清除这里添加的启动参数
 remove-theme-about = 卸载这个主题
 add-key = 添加快捷键
 add-key-about = 为这个命令再绑定一个键
@@ -87,9 +88,12 @@ press-a-key = 按下要添加的键
 
 # agent 名字下面。
 when = 对新对话生效
-# agent 环境变量的标题下面。
+# agent 启动方式（启动参数和环境变量）的标题下面。
 started = agent 下次启动时生效
-environment-of = { $agent } · 环境变量
+started-with = { $agent } · 启动
+# 接在安装时自带的参数后面。
+arguments = 启动参数
+no-arguments = 除安装时自带的参数外没有其他参数
 add-a-variable = 添加变量
 add-a-variable-about = 先填名字，再填值
 no-longer-offered = { $agent } 已不再提供这个选项，新对话将按它自己的默认开始

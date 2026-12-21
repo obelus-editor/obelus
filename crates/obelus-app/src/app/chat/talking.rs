@@ -4914,6 +4914,16 @@ impl App {
             let names: Vec<&str> = environment.iter().map(|(name, _)| name.as_str()).collect();
             tracing::info!(id, ?names, "starting it with what the reader added");
         }
+        // And the arguments, by how many only: `--api-key` and what follows
+        // it is an argument as readily as a variable is.
+        let added = self.config().agent_arguments(id).to_vec();
+        if !added.is_empty() {
+            tracing::info!(
+                id,
+                arguments = added.len(),
+                "starting it with arguments the reader added"
+            );
+        }
         // Nothing to fail here: the process is started on the thread, and
         // an agent that will not run says so as the conversation ending
         // with a reason -- which is the same path as one that dies later.
@@ -4921,6 +4931,7 @@ impl App {
             id,
             command,
             arguments,
+            &added,
             &environment,
             &self.working_directory,
             sender,

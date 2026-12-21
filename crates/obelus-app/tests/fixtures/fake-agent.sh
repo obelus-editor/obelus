@@ -224,6 +224,9 @@ odd_stop=''
 # one test, each `s-1`, would be one conversation to everything that keys on
 # its name -- which no two real agents are.
 called='s'
+# Whether it writes down every argument it was started with, one a line in
+# brackets, so that a blank inside one shows where it ends.
+says_arguments=''
 for word in "$@"; do
     case "$word" in
         mode-as-option) both_ways='yes' ;;
@@ -253,8 +256,18 @@ for word in "$@"; do
         cannot-stop) cannot_stop='yes' ;;
         garbles-first) garbles_first='yes' ;;
         odd-stop) odd_stop='yes' ;;
+        says-arguments) says_arguments='yes' ;;
     esac
 done
+
+# What it was started with, argument by argument: the reader can add to an
+# agent's command line, and the agent is the only one that can say what
+# arrived as one argument and what as two.
+if [ -n "$log" ] && [ -n "$says_arguments" ]; then
+    for word in "$@"; do
+        printf 'argument [%s]\n' "$word" >>"$log"
+    done
+fi
 
 # What its settings are on. Changed by `session/set_config_option` and read
 # back out by `options`: an agent's settings are state, and a client that

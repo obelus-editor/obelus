@@ -236,6 +236,7 @@ impl App {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
+            arguments: obelus_config::line_of_arguments(self.config().agent_arguments(id)),
         }
     }
 

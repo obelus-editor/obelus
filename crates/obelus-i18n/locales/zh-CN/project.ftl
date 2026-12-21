@@ -22,6 +22,8 @@ settings-file-not-written = 无法创建设置文件：{ $error }
 no-such-setting = 没有名为 `{ $key }` 的设置
 not-for-a-project = 项目不能设置 `{ $key }`
 not-a-table = `{ $key }` 的值必须是一个表
+# agent 的启动参数：一个列表，或者引号都已闭合的一行。
+not-arguments = `{ $key }` 的值必须是参数列表，或者引号都已闭合的一行参数
 no-such-choice = 不是可选的值：`{ $word }`
 no-such-theme = 没有名为 `{ $theme }` 的主题
 no-such-command = 没有名为 `{ $command }` 的命令

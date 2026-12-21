@@ -283,6 +283,7 @@ fn seconds_of(when: &str) -> Option<i64> {
 pub fn start(
     command: &std::path::Path,
     arguments: &[String],
+    added: &[String],
     environment: &[(String, String)],
     root: &std::path::Path,
     events: impl Sink<Event> + Clone,
@@ -300,8 +301,18 @@ pub fn start(
     // Kept as it was named as well, for a way in that is this command with
     // more on the end: the terminal it is run in asks the same question of
     // it, and asking twice would wrap a shim in two command processors.
+    //
+    // Without what the reader added, which is the one thing a sign-in run
+    // this way does not share with the agent: those are flags for the agent
+    // at work -- a model, a mode -- and an agent's sign-in is a command of
+    // its own that may take none of them.
     let started = (command.to_path_buf(), arguments.to_vec());
-    let (program, arguments) = obelus_program::as_started_here(command, arguments);
+    // A list to the end, the reader's after the install's, never a line:
+    // what each argument is was settled where it was read, and the one
+    // place a list becomes a line again -- a `.cmd` handed to the command
+    // processor -- quotes it there.
+    let arguments: Vec<String> = arguments.iter().chain(added).cloned().collect();
+    let (program, arguments) = obelus_program::as_started_here(command, &arguments);
     // And where the machine's pool of build jobs is, so that everything
     // the agent runs in its own shell builds inside it -- the agent starts
     // its commands, and this is the one moment Obelus has a say in them.

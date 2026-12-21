@@ -25,6 +25,8 @@ settings-file-not-written = Could not create the settings file: { $error }
 no-such-setting = No setting is called `{ $key }`
 not-for-a-project = A project may not set `{ $key }`
 not-a-table = The value of `{ $key }` must be a table
+# What an agent is started with: a list, or one line with its quotes closed.
+not-arguments = The value of `{ $key }` must be a list of arguments, or a line of them with every quote closed
 no-such-choice = Not one of the choices: `{ $word }`
 no-such-theme = No theme is called `{ $theme }`
 no-such-command = No command is called `{ $command }`

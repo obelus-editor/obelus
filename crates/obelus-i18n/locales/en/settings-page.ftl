@@ -50,6 +50,7 @@ cancel-about = Leave the number as it was
 remove = Remove
 remove-key-about = Remove this key
 remove-variable-about = Remove this environment variable
+remove-arguments-about = Remove the arguments added here
 remove-theme-about = Uninstall this theme
 add-key = Add key
 add-key-about = Give this command another key
@@ -87,9 +88,13 @@ press-a-key = Press a key to add it
 
 # Under the agent's name.
 when = These apply to new conversations
-# Under the heading of the agent's environment variables.
+# Under the heading of what the agent is started with: its arguments and
+# its environment variables.
 started = These apply the next time the agent starts
-environment-of = { $agent } · Environment
+started-with = { $agent } · Startup
+# Added after the arguments the agent was installed with.
+arguments = Arguments
+no-arguments = None beyond what it was installed with
 add-a-variable = Add a variable
 add-a-variable-about = A name, then its value
 no-longer-offered = No longer offered by { $agent }, so a new conversation starts on its own

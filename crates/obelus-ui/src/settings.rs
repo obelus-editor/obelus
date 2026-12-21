@@ -256,6 +256,8 @@ pub fn hints(settings: &Settings, offerings: &[Offering]) -> Vec<Hint> {
     let on_row = settings.rows(offerings).get(settings.focus()).copied();
     let adding = matches!(on_row, Some(Shown::AddVariable { .. }));
     let removes = matches!(on_row, Some(Shown::Variable { .. }));
+    // And on the arguments, delete takes them away where there are some.
+    let clears = matches!(on_row, Some(Shown::Arguments { line, .. }) if !line.is_empty());
     let changes = match settings.on_keys() {
         true => obelus_i18n::settings_page::change_key_about(),
         false => obelus_i18n::settings_page::change_setting_about(),
@@ -438,6 +440,10 @@ pub fn hints(settings: &Settings, offerings: &[Offering]) -> Vec<Hint> {
         Hint::new(bare(KeyCode::Delete), obelus_i18n::settings_page::remove())
             .about(obelus_i18n::settings_page::remove_variable_about())
             .only_where(removes)
+            .when(rows_delete),
+        Hint::new(bare(KeyCode::Delete), obelus_i18n::settings_page::remove())
+            .about(obelus_i18n::settings_page::remove_arguments_about())
+            .only_where(clears)
             .when(rows_delete),
         Hint::new(bare(KeyCode::Delete), obelus_i18n::settings_page::unset())
             .about(obelus_i18n::settings_page::unset_about())
@@ -1117,8 +1123,21 @@ impl SettingsView<'_> {
                 pinned: None,
                 scope: None,
             },
+            Shown::Arguments { opens, .. } => Row {
+                opens: opens.map(|agent| Heading::Started(agent.to_string())),
+                label: shown.label().to_string(),
+                matched: self.settings.matched_in(shown.label()),
+                detail: None,
+                // The line, or that there is none -- see `Shown::about`.
+                body: self.settings.wrapped(shown.about(), width),
+                warning: Vec::new(),
+                entry: true,
+                aside: Aside::Does(String::new(), true),
+                pinned: None,
+                scope: None,
+            },
             Shown::Variable { name, opens, .. } => Row {
-                opens: opens.map(|agent| Heading::Environment(agent.to_string())),
+                opens: opens.map(|agent| Heading::Started(agent.to_string())),
                 label: (*name).to_string(),
                 matched: self.settings.matched_in(name),
                 detail: None,
@@ -1133,7 +1152,7 @@ impl SettingsView<'_> {
                 scope: None,
             },
             Shown::AddVariable { opens, .. } => Row {
-                opens: opens.map(|agent| Heading::Environment(agent.to_string())),
+                opens: opens.map(|agent| Heading::Started(agent.to_string())),
                 label: shown.label().to_string(),
                 matched: self.settings.matched_in(shown.label()),
                 detail: None,
@@ -1215,8 +1234,9 @@ enum Heading {
     Group(obelus_config::Group),
     /// The active agent, by the name it goes by.
     Agent(String),
-    /// What the active agent is started with, by the agent's name.
-    Environment(String),
+    /// What the active agent is started with -- its arguments and its
+    /// environment -- by the agent's name.
+    Started(String),
     /// The chat this machine can be reached from, or the page's own word for
     /// none -- with where it stands said at the right of the same row.
     Remote(String),
@@ -1227,7 +1247,7 @@ impl Heading {
     const fn rows(&self) -> u16 {
         match self {
             Self::Group(_) | Self::Remote(_) => 2,
-            Self::Agent(_) | Self::Environment(_) => HEADING_ROWS,
+            Self::Agent(_) | Self::Started(_) => HEADING_ROWS,
         }
     }
 }
@@ -1721,13 +1741,13 @@ impl SettingsView<'_> {
             .fg(self.theme.foreground)
             .bg(self.theme.background);
         fill(cells, area, plain);
-        let environment;
+        let started;
         let name = match opens {
             Heading::Group(group) => group.label(),
             Heading::Agent(name) | Heading::Remote(name) => name.as_str(),
-            Heading::Environment(name) => {
-                environment = obelus_i18n::settings_page::environment_of(name.as_str());
-                environment.as_str()
+            Heading::Started(name) => {
+                started = obelus_i18n::settings_page::started_with(name.as_str());
+                started.as_str()
             }
         };
         write(
@@ -1745,7 +1765,7 @@ impl SettingsView<'_> {
         // conversation that has not moved has been told nothing.
         let when = match opens {
             Heading::Agent(_) => Some(obelus_i18n::settings_page::when()),
-            Heading::Environment(_) => Some(obelus_i18n::settings_page::started()),
+            Heading::Started(_) => Some(obelus_i18n::settings_page::started()),
             Heading::Group(_) | Heading::Remote(_) => None,
         };
         if let Some(when) = when
