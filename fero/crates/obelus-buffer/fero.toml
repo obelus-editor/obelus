@@ -1,0 +1,11 @@
+[package]
+name = "obelus-buffer"
+version = "0.1.0"
+description = "Open document buffers, cursor/editing, undo/redo, syntax state, and file watching"
+license = "Apache-2.0"
+
+[dependencies]
+obelus-text = { path = "../obelus-text" }
+diff = "0.1"
+notify = "0.1"
+syntax = "0.2"

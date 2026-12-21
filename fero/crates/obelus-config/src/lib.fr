@@ -1,0 +1,27 @@
+//! User & project configuration, named commands, keymap layouts, and color
+//! themes for Obelus.
+//!
+//! Milestone M1.3 fills in `Config`, `Command`, `Keymap` (with `Obelus`,
+//! `Mnemonic`, `VsCode`, `TextMate` layouts), and `Theme` (see
+//! `docs/ROADMAP.md`).
+
+/// Default built-in theme name.
+pub const DEFAULT_THEME: &str = "dark";
+
+/// Minimal configuration placeholder expanded in Milestone M1.3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Active theme name.
+    pub theme: String,
+    /// Tab display width in terminal cells.
+    pub tab_width: usize,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            theme: DEFAULT_THEME.to_string(),
+            tab_width: 4,
+        }
+    }
+}

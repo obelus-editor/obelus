@@ -1,0 +1,16 @@
+//! File-tree indexing (`ignore`), fuzzy ranking (`fuzzy`), and in-file /
+//! project-wide literal & regex search (`regex`).
+//!
+//! Milestone M1.4 implements `FilePicker`, `SearchScope`, and `ProjectSearch`
+//! (see `docs/ROADMAP.md`).
+
+/// How far a search reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Current open document.
+    File,
+    /// Every non-ignored file under the project root.
+    Project,
+    /// Symbols across the project (populated once LSP/outline is wired).
+    Symbols,
+}

@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "crates/ob",
+    "crates/obelus-text",
+    "crates/obelus-buffer",
+    "crates/obelus-config",
+    "crates/obelus-search",
+    "crates/obelus-ui",
+    "crates/obelus-app",
+]
+default-members = ["crates/ob"]

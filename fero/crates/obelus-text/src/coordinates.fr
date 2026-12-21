@@ -1,0 +1,137 @@
+//! Distinct coordinate newtypes so byte offsets, char indices, line numbers,
+//! display columns, and LSP UTF-16 columns cannot be mixed up.
+
+/// A 0-based UTF-8 byte offset from the start of a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ByteOffset(usize);
+
+impl ByteOffset {
+    /// Creates a new byte offset.
+    pub fn new(offset: usize) -> ByteOffset {
+        ByteOffset(offset)
+    }
+
+    /// Returns the raw byte index.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based Unicode scalar (`char`) offset from the start of a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CharOffset(usize);
+
+impl CharOffset {
+    /// Creates a new char offset.
+    pub fn new(offset: usize) -> CharOffset {
+        CharOffset(offset)
+    }
+
+    /// Returns the raw char index.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based line index within a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LineNumber(usize);
+
+impl LineNumber {
+    /// Creates a new 0-based line number.
+    pub fn new(line: usize) -> LineNumber {
+        LineNumber(line)
+    }
+
+    /// Returns the 0-based line index.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based Unicode scalar (`char`) column within a single line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CharColumn(usize);
+
+impl CharColumn {
+    /// Creates a new char column.
+    pub fn new(col: usize) -> CharColumn {
+        CharColumn(col)
+    }
+
+    /// Returns the 0-based char column.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based terminal cell column within a single line (accounting for tabs
+/// and East Asian / emoji wide characters).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DisplayColumn(usize);
+
+impl DisplayColumn {
+    /// Creates a new display column.
+    pub fn new(col: usize) -> DisplayColumn {
+        DisplayColumn(col)
+    }
+
+    /// Returns the 0-based display cell column.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based UTF-16 code unit column within a single line (for LSP positions).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Utf16Column(usize);
+
+impl Utf16Column {
+    /// Creates a new UTF-16 column.
+    pub fn new(col: usize) -> Utf16Column {
+        Utf16Column(col)
+    }
+
+    /// Returns the 0-based UTF-16 code unit column.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A 0-based `(row, byte_col)` position used to describe edits for incremental
+/// downstream consumers (syntax state, folds, markers).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    /// 0-based line index.
+    pub row: usize,
+    /// 0-based UTF-8 byte offset within `row`.
+    pub col: usize,
+}
+
+impl Place {
+    /// Creates a new `(row, col)` place.
+    pub fn new(row: usize, col: usize) -> Place {
+        Place { row, col }
+    }
+}
+
+/// A half-open character range `[start, end)` in a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Span {
+    /// Inclusive start offset.
+    pub start: CharOffset,
+    /// Exclusive end offset.
+    pub end: CharOffset,
+}
+
+impl Span {
+    /// Creates a half-open span `[start, end)`.
+    pub fn new(start: CharOffset, end: CharOffset) -> Span {
+        Span { start, end }
+    }
+
+    /// Returns `true` when the span covers zero characters.
+    pub fn is_empty(self) -> bool {
+        self.start.get() >= self.end.get()
+    }
+}

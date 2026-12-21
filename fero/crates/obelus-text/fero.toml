@@ -1,0 +1,10 @@
+[package]
+name = "obelus-text"
+version = "0.1.0"
+description = "Document text buffer and coordinate arithmetic for Obelus"
+license = "Apache-2.0"
+
+[dependencies]
+rope = "0.1"
+syntax = "0.2"
+unicode = "0.1"

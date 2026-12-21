@@ -1,0 +1,15 @@
+//! Frontend-agnostic cell-grid UI views for Obelus, rendered onto
+//! `tui::buffer::Buffer` so both the terminal backend and deterministic
+//! snapshot tests (`tui::backend::TestBackend`) exercise identical code.
+//!
+//! Milestone M1.5 implements the shared UI primitives (`write_marked`, `tabs`,
+//! `status`, `scrollbar`, `editor`, `picker`, `palette`, `welcome`) (see
+//! `docs/ROADMAP.md`).
+
+use tui::{layout::Rect, style::Style, terminal::Frame, widgets::Paragraph};
+
+/// Draws a minimal placeholder welcome banner (replaced in Milestone M1.5).
+pub fn draw_placeholder(frame: &mut Frame, area: Rect, version: &str) {
+    let msg = format!("Obelus (Fero) {} — Phase 1 workspace ready", version);
+    frame.render_widget(Paragraph::new(msg.as_str()).style(Style::new()), area);
+}

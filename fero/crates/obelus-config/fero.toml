@@ -1,0 +1,12 @@
+[package]
+name = "obelus-config"
+version = "0.1.0"
+description = "Configuration, commands, keymap layouts, and themes for Obelus"
+license = "Apache-2.0"
+
+[dependencies]
+dirs = "0.1"
+serde = "0.1"
+term = "0.2"
+toml = "0.1"
+tui = "0.1"

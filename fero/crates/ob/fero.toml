@@ -1,0 +1,11 @@
+[package]
+name = "ob"
+version = "0.1.0"
+description = "Obelus terminal editor (Fero implementation)"
+license = "Apache-2.0"
+
+[dependencies]
+cli = "0.1"
+obelus-app = { path = "../obelus-app" }
+term = "0.2"
+tui = "0.1"

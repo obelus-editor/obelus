@@ -1,0 +1,16 @@
+[package]
+name = "obelus-app"
+version = "0.1.0"
+description = "Obelus application state machine, command dispatch, and background jobs"
+license = "Apache-2.0"
+
+[dependencies]
+obelus-buffer = { path = "../obelus-buffer" }
+obelus-config = { path = "../obelus-config" }
+obelus-search = { path = "../obelus-search" }
+obelus-text = { path = "../obelus-text" }
+obelus-ui = { path = "../obelus-ui" }
+log = "0.1"
+notify = "0.1"
+term = "0.2"
+tui = "0.1"

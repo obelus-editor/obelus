@@ -1,0 +1,23 @@
+//! `ob` — Obelus terminal editor entry point.
+
+use cli::Parser;
+use obelus_app::App;
+
+/// Obelus terminal code editor.
+#[derive(Parser)]
+#[command(name = "ob", version = "0.1.0", about = "Obelus code editor in Fero")]
+struct Args {
+    /// Optional file or project directory to open.
+    #[arg(value_name = "PATH")]
+    path: Option<String>,
+}
+
+fn main() {
+    let args = Args::parse();
+    let app = App::new(args.path);
+    println!(
+        "ob {}: Phase 1 skeleton ready (startup_path={:?})",
+        std::build::package_version(),
+        app.startup_path
+    );
+}

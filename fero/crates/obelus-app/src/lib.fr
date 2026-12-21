@@ -1,0 +1,56 @@
+//! Top-level Obelus application state machine, event loop, command dispatch,
+//! and background worker coordination.
+//!
+//! Milestone M1.6 implements `App`, command dispatch, modal picker/palette/
+//! search state, file watcher integration, and end-to-end `TestBackend` tests
+//! (see `docs/ROADMAP.md`).
+
+use obelus_config::Config;
+use tui::terminal::Frame;
+
+/// Top-level editor state.
+pub struct App {
+    /// Active configuration.
+    pub config: Config,
+    /// Optional startup path (file or project directory).
+    pub startup_path: Option<String>,
+    /// Set to `true` when the user asks to quit.
+    pub should_quit: bool,
+}
+
+impl App {
+    /// Creates a new application session with default configuration.
+    pub fn new(startup_path: Option<String>) -> App {
+        App {
+            config: Config::default(),
+            startup_path,
+            should_quit: false,
+        }
+    }
+
+    /// Renders one frame onto `frame`.
+    pub fn draw(&self, frame: &mut Frame) {
+        let area = frame.area();
+        obelus_ui::draw_placeholder(frame, area, env_version());
+    }
+}
+
+fn env_version() -> &'static str {
+    std::build::package_version()
+}
+
+#[cfg(test)]
+mod tests {
+    use tui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn placeholder_renders_into_test_backend() {
+        let app = App::new(None);
+        let mut term = Terminal::new(TestBackend::new(60, 4)).unwrap();
+        term.draw(|f| app.draw(f)).unwrap();
+        let lines = term.backend().buffer().lines();
+        assert!(lines[0].contains("Obelus (Fero)"));
+    }
+}

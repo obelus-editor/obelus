@@ -1,0 +1,23 @@
+//! Open document buffers, cursor & editing motions, undo/redo journal,
+//! incremental syntax highlighting, and file reload tracking.
+//!
+//! Milestone M1.2 fills in `Buffer`, `Cursor`, `Editing`, `UndoJournal`, and
+//! `SyntaxState` (see `docs/ROADMAP.md`).
+
+pub use obelus_text::{Text, coordinates};
+
+/// Stable handle identifying an open document within a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DocumentId(usize);
+
+impl DocumentId {
+    /// Wraps a slot index in the session's document table.
+    pub fn new(index: usize) -> DocumentId {
+        DocumentId(index)
+    }
+
+    /// Returns the underlying slot index.
+    pub fn get(self) -> usize {
+        self.0
+    }
+}

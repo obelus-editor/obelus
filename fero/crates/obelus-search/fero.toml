@@ -1,0 +1,10 @@
+[package]
+name = "obelus-search"
+version = "0.1.0"
+description = "Fuzzy file picker, in-file search, and project-wide text/regex search"
+license = "Apache-2.0"
+
+[dependencies]
+fuzzy = "0.1"
+ignore = "0.1"
+regex = "0.1"
