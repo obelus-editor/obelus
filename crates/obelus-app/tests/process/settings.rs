@@ -3576,9 +3576,10 @@ fn an_agent_that_has_not_said_what_it_offers_says_so_rather_than_nothing() {
     let _turn = crate::turn();
     let (_scratch, mut app) = with_an_agent("agent-silence", &[]);
 
-    // The group is last but for what the agent is started with, whose
-    // last row adds a variable: so the end of the page and one up.
+    // The group is last but for what the agent is started with, which has
+    // its arguments and a row adding a variable: so the end and two up.
     support::press_control_key(&mut app, KeyCode::End);
+    support::press(&mut app, KeyCode::Up);
     support::press(&mut app, KeyCode::Up);
     let dump = support::render(&mut app, 66, 12);
     assert!(
