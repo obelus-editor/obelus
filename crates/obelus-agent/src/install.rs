@@ -249,12 +249,33 @@ fn settle(
     // one leaves both, and the older one's files are not this version.
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into).map_err(|error| format!("{into:?}: {error}"))?;
-    obelus_download::unpack(bytes, archive, into)?;
+    let program = into.join(command.trim_start_matches("./"));
+    if obelus_download::is_program(bytes) {
+        // The registry's `archive` is sometimes the program itself, and
+        // then its `cmd` is the name to give it: there is nothing to
+        // unpack, only a file to put where the command says. Which makes
+        // the command a path Obelus writes to, so it stays inside the
+        // agent's own directory.
+        let inside = std::path::Path::new(command).components().all(|part| {
+            matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+        if !inside {
+            return Err(obelus_i18n::install::not_in_the_archive(command));
+        }
+        if let Some(parent) = program.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{parent:?}: {error}"))?;
+        }
+        std::fs::write(&program, bytes).map_err(|error| format!("{program:?}: {error}"))?;
+    } else {
+        obelus_download::unpack(bytes, archive, into)?;
+    }
 
     // Unpacked, and the thing to run has to be there and be runnable: an
     // archive that unpacked to something else is a failure now rather than
     // a mystery the first time the reader tries to talk to it.
-    let program = into.join(command.trim_start_matches("./"));
     if !program.exists() {
         return Err(obelus_i18n::install::not_in_the_archive(command));
     }
@@ -421,6 +442,57 @@ mod tests {
             "an install under that name did not fail: {event:?}"
         );
         assert!(!root.exists(), "it wrote something anyway");
+    }
+
+    /// A download that is the program itself is put where the command says,
+    /// and one that is neither a program nor an archive is refused.
+    ///
+    /// Antigravity's Windows entry is `cli_windows_x64.exe` with `cmd`
+    /// `./cli_windows_x64.exe`, and the update could not unpack it.
+    ///
+    /// Deliberate break: `settle` unpacking whatever arrived, as it did,
+    /// which refuses the program by its name.
+    #[test]
+    fn a_program_that_is_not_an_archive_is_put_where_its_command_says() {
+        let into = std::env::temp_dir().join(format!("obelus-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&into);
+        let program = b"MZ\x90\x00 the rest of an exe";
+        super::settle(
+            program,
+            "https://example.invalid/windows-x64/cli_windows_x64.exe",
+            None,
+            "./cli_windows_x64.exe",
+            &into,
+            "antigravity-acp",
+        )
+        .expect("installed");
+        assert_eq!(
+            std::fs::read(into.join("cli_windows_x64.exe")).expect("the program"),
+            program
+        );
+
+        let page = super::settle(
+            b"<!DOCTYPE html><title>Not found</title>",
+            "https://example.invalid/windows-x64/cli_windows_x64.exe",
+            None,
+            "./cli_windows_x64.exe",
+            &into,
+            "antigravity-acp",
+        );
+        assert!(page.is_err(), "an error page was taken for the program");
+
+        // A command that climbs out is not somewhere Obelus writes.
+        let escape = super::settle(
+            program,
+            "https://example.invalid/agent.exe",
+            None,
+            "../escaped.exe",
+            &into,
+            "antigravity-acp",
+        );
+        assert!(escape.is_err(), "it wrote outside the agent's directory");
+        assert!(!into.with_file_name("escaped.exe").exists());
+        let _ = std::fs::remove_dir_all(&into);
     }
 
     /// How much longer, from the rate so far -- and nothing at all when

@@ -121,20 +121,51 @@ pub fn hashes_to(bytes: &[u8], expected: &str) -> bool {
     got.eq_ignore_ascii_case(expected)
 }
 
-/// Unpacks whichever shape the archive is, by what its name says it is.
+/// Whether a download is a program to run as it is, rather than an archive
+/// to unpack: a Windows `.exe`, an ELF, a Mach-O, or a script.
+///
+/// The agent registry calls the field `archive` either way, and a fifth of
+/// its entries hand over the bare program on some platform -- Antigravity's
+/// on Windows, GitLab Duo's on all six -- so this is asked of the bytes
+/// before anything is taken for an archive.
+#[must_use]
+pub fn is_program(bytes: &[u8]) -> bool {
+    const MAGIC: [&[u8]; 9] = [
+        b"MZ",               // PE: Windows
+        b"\x7fELF",          // ELF: Linux and the BSDs
+        b"\xfe\xed\xfa\xce", // Mach-O, 32 bit
+        b"\xfe\xed\xfa\xcf", // Mach-O, 64 bit
+        b"\xce\xfa\xed\xfe", // the same two, little-endian
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe", // a universal binary, more than one arch in it
+        b"\xca\xfe\xba\xbf",
+        b"#!", // a script, run by what its first line names
+    ];
+    MAGIC.iter().any(|magic| bytes.starts_with(magic))
+}
+
+/// Unpacks whichever shape the archive is, by what its first bytes say it
+/// is.
+///
+/// Not by its name: a URL's last segment is not always a file name -- one
+/// of the registry's ends in `?file=muse-x86-windows.exe` -- and a name
+/// can say `.zip` over whatever the server actually sent. The name is kept
+/// for saying which download it was when none of the shapes fit.
 ///
 /// # Errors
 ///
 /// When it is not a shape this unpacks, or will not unpack.
 pub fn unpack(bytes: &[u8], name: &str, into: &Path) -> Result<(), String> {
-    let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    if bytes.starts_with(b"\x1f\x8b") {
         let reader = flate2::read::GzDecoder::new(bytes);
         return tar::Archive::new(reader)
             .unpack(into)
             .map_err(|error| obelus_i18n::install::could_not_unpack(error.to_string()));
     }
-    if name.ends_with(".zip") {
+    // A local file header, or the end of a central directory with nothing
+    // before it: an empty zip is still a zip.
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader)
             .map_err(|error| obelus_i18n::install::could_not_unpack(error.to_string()))?;
@@ -142,10 +173,10 @@ pub fn unpack(bytes: &[u8], name: &str, into: &Path) -> Result<(), String> {
             .extract(into)
             .map_err(|error| obelus_i18n::install::could_not_unpack(error.to_string()));
     }
-    // `.tar.bz2` is four of the agent registry's hundred entries, and a
-    // shape Obelus has no unpacker for. Saying which shape beats saying
-    // "failed".
-    Err(obelus_i18n::install::cannot_unpack(name))
+    // `.tar.bz2` is a handful of the agent registry's entries, and a shape
+    // Obelus has no unpacker for -- and so is an error page a server sent
+    // in place of the file. Saying which download beats saying "failed".
+    Err(obelus_i18n::install::cannot_unpack(name.to_string()))
 }
 
 /// Reads a response body, up to a limit, as text.
@@ -197,11 +228,11 @@ mod tests {
         assert!(!super::hashes_to(b"abd", abc));
     }
 
-    /// An archive is unpacked into where it is put, and a shape there is no
-    /// unpacker for is said by its name.
+    /// An archive is unpacked into where it is put, whatever its name says,
+    /// and a shape there is no unpacker for is said by its name.
     ///
-    /// Deliberate break: only `.tgz` taken for a gzipped tar, which leaves
-    /// `.tar.gz` -- what nearly everything ships -- refused.
+    /// Deliberate break: deciding by the name's `.tar.gz` again, which
+    /// refuses the same bytes under a name that does not say so.
     #[test]
     fn an_archive_is_unpacked_or_said_to_be_one_that_cannot_be() {
         let mut packed = tar::Builder::new(flate2::write::GzEncoder::new(
@@ -230,9 +261,42 @@ mod tests {
             std::fs::read(into.join("rain/theme.toml")).expect("the file"),
             words
         );
-        let refused = super::unpack(&bytes, "rain.tar.bz2", &into).expect_err("refused");
+
+        // The same bytes from a URL whose last segment is a query, which is
+        // how one of the registry's agents is served.
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir_all(&into).expect("the directory");
+        super::unpack(&bytes, "download/?file=rain-linux", &into).expect("unpacked by its bytes");
+        assert_eq!(
+            std::fs::read(into.join("rain/theme.toml")).expect("the file"),
+            words
+        );
+
+        // What a bzip2 stream starts with: a shape, and not one of these.
+        let refused =
+            super::unpack(b"BZh91AY&SY", "packages/rain.tar.bz2", &into).expect_err("refused");
         assert!(refused.contains("rain.tar.bz2"), "{refused}");
         let _ = std::fs::remove_dir_all(&into);
+    }
+
+    /// A program is told from an archive, and from a page a server sent in
+    /// its place, by how it starts.
+    ///
+    /// Deliberate break: dropping `MZ` from the list, which is the Windows
+    /// `.exe` that Antigravity's install could not unpack.
+    #[test]
+    fn a_program_is_known_by_its_first_bytes() {
+        assert!(
+            super::is_program(b"MZ\x90\x00\x03\x00"),
+            "a Windows program"
+        );
+        assert!(super::is_program(b"\x7fELF\x02\x01"), "a Linux one");
+        assert!(super::is_program(b"\xcf\xfa\xed\xfe\x0c"), "a Mac one");
+        assert!(super::is_program(b"#!/bin/sh\n"), "a script");
+        assert!(!super::is_program(b"\x1f\x8b\x08\x00"), "a gzip");
+        assert!(!super::is_program(b"PK\x03\x04"), "a zip");
+        assert!(!super::is_program(b"<!DOCTYPE html>"), "an error page");
+        assert!(!super::is_program(b""), "nothing at all");
     }
     /// A body cut at the limit comes back, and comes back readable.
     ///
