@@ -11731,6 +11731,54 @@ fn an_agent_starts_with_what_the_reader_added() {
     asked(&mut app, &events, &log, "started with obelus-heard");
 }
 
+/// The arguments the reader added go after the agent's own, each of them
+/// one argument however many blanks it holds.
+///
+/// Broken deliberately by leaving the reader's arguments out of the list
+/// `link::start` starts the process with: the agent never said them. And by
+/// putting them before the install's: the agent's own came after them.
+#[test]
+fn an_agent_starts_with_the_arguments_the_reader_added() {
+    let scratch = agents_root_for("arguments");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let settings = scratch.join("config.toml");
+    std::fs::write(
+        &settings,
+        "[arguments]\nfake = ['says-arguments', '--name=a b', '--model', 'opus']\n",
+    )
+    .expect("the settings");
+    let log = scratch.join("asked.log");
+
+    let (mut app, events) = wired();
+    app.config_file_for_test(settings);
+    let logging = format!("log={}", log.display());
+    app.talk_to(
+        "fake",
+        Path::new(support::sh()),
+        &["tests/fixtures/fake-agent.sh".to_string(), logging.clone()],
+    );
+    app.new_conversation();
+    app.open_a_session_for_test();
+    asked(&mut app, &events, &log, "argument [opus]");
+    let said: Vec<String> = std::fs::read_to_string(&log)
+        .expect("the log")
+        .lines()
+        .filter_map(|line| line.strip_prefix("argument "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            format!("[{logging}]"),
+            "[says-arguments]".to_string(),
+            "[--name=a b]".to_string(),
+            "[--model]".to_string(),
+            "[opus]".to_string(),
+        ],
+        "not the install's arguments and then the reader's, one each"
+    );
+}
+
 /// A note whose conversation another Obelus has open says so, and the row
 /// offering it does not open a second one.
 ///

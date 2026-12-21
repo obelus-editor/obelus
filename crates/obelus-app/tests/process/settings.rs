@@ -421,6 +421,7 @@ fn every_setting_is_on_one_page_under_a_heading() {
             Shown::Agent { .. }
             | Shown::Silent { .. }
             | Shown::Bot { .. }
+            | Shown::Arguments { .. }
             | Shown::Variable { .. }
             | Shown::AddVariable { .. } => None,
         })
@@ -3575,9 +3576,10 @@ fn an_agent_that_has_not_said_what_it_offers_says_so_rather_than_nothing() {
     let _turn = crate::turn();
     let (_scratch, mut app) = with_an_agent("agent-silence", &[]);
 
-    // The group is last but for what the agent is started with, whose
-    // last row adds a variable: so the end of the page and one up.
+    // The group is last but for what the agent is started with, which has
+    // its arguments and a row adding a variable: so the end and two up.
     support::press_control_key(&mut app, KeyCode::End);
+    support::press(&mut app, KeyCode::Up);
     support::press(&mut app, KeyCode::Up);
     let dump = support::render(&mut app, 66, 12);
     assert!(
@@ -3614,7 +3616,7 @@ fn what_an_agent_is_started_with_is_a_group_of_its_own() {
     let dump = support::render(&mut app, 66, 24);
     let text = support::text_block(&dump);
     let heading = text
-        .find("an-agent \u{b7} Environment")
+        .find("an-agent \u{b7} Startup")
         .unwrap_or_else(|| panic!("no heading for what it is started with:\n{dump}"));
     assert!(
         text.contains("These apply the next time the agent starts"),
@@ -3784,6 +3786,110 @@ fn a_variable_is_changed_with_enter_and_taken_away_with_delete() {
             .agent_environment("an-agent")
             .is_empty(),
         "the variable is still in the file:\n{written}"
+    );
+}
+
+/// The arguments an agent is started with are a row of their own, first
+/// under the heading of what it is started with, saying the line or that
+/// there is none; enter asks for the line starting from what it is, and
+/// delete takes it away.
+///
+/// Broken deliberately three ways: leaving the row out of `Settings::rows`
+/// (no row said the arguments), asking from nothing in `EditArguments` (the
+/// question came empty), and `ClearArguments` doing nothing (the file kept
+/// the line).
+#[test]
+fn the_arguments_an_agent_is_started_with_are_a_row_of_their_own() {
+    let _turn = crate::turn();
+    let (scratch, mut app) = with_an_agent_set(
+        "agent-arguments",
+        &[],
+        "[arguments]\nan-agent = ['--model', 'opus', '--name=a b']\n",
+    );
+
+    support::press_control_key(&mut app, KeyCode::End);
+    let dump = support::render(&mut app, 66, 24);
+    let text = support::text_block(&dump);
+    let heading = text
+        .find("an-agent \u{b7} Startup")
+        .unwrap_or_else(|| panic!("no heading for what it is started with:\n{dump}"));
+    let row = text
+        .find("Arguments")
+        .unwrap_or_else(|| panic!("no row for the arguments:\n{dump}"));
+    let line = text
+        .find("--model opus \"--name=a b\"")
+        .unwrap_or_else(|| panic!("the row does not say the line:\n{dump}"));
+    let adding = text.find("Add a variable").expect("the row that adds one");
+    assert!(
+        heading < row && row < line && line < adding,
+        "not the heading, the arguments and then the variables:\n{dump}"
+    );
+
+    support::press(&mut app, KeyCode::Up);
+    support::press(&mut app, KeyCode::Enter);
+    let dump = support::render(&mut app, 66, 12);
+    assert!(
+        support::text_block(&dump).contains("Arguments: --model opus \"--name=a b\""),
+        "the question did not start from the line they are:\n{dump}"
+    );
+    support::press(&mut app, KeyCode::End);
+    support::type_text(&mut app, " --verbose");
+    support::press(&mut app, KeyCode::Enter);
+    let read = obelus_config::from_toml(
+        &std::fs::read_to_string(settings_file(&scratch)).expect("the file was written"),
+    );
+    assert_eq!(
+        read.agent_arguments("an-agent"),
+        ["--model", "opus", "--name=a b", "--verbose"]
+    );
+
+    support::press(&mut app, KeyCode::Delete);
+    let written = std::fs::read_to_string(settings_file(&scratch)).expect("the file");
+    assert!(
+        obelus_config::from_toml(&written)
+            .agent_arguments("an-agent")
+            .is_empty(),
+        "the arguments are still in the file:\n{written}"
+    );
+    let dump = support::render(&mut app, 66, 24);
+    assert!(
+        support::text_block(&dump).contains("None beyond what it was installed with"),
+        "the row does not say there are none:\n{dump}"
+    );
+}
+
+/// A line that leaves a quote open is asked for again, with what was typed
+/// and why, rather than half kept.
+///
+/// Broken deliberately by keeping whatever `arguments_in` made of it in
+/// `hear_arguments` (`unwrap_or_default`): the question went away, and the
+/// file lost the arguments it had.
+#[test]
+fn a_line_of_arguments_with_a_quote_open_is_asked_for_again() {
+    let _turn = crate::turn();
+    let (scratch, mut app) = with_an_agent_set(
+        "agent-arguments-open",
+        &[],
+        "[arguments]\nan-agent = ['--model', 'opus']\n",
+    );
+
+    support::press_control_key(&mut app, KeyCode::End);
+    support::press(&mut app, KeyCode::Up);
+    support::press(&mut app, KeyCode::Enter);
+    support::type_text(&mut app, " \"half");
+    support::press(&mut app, KeyCode::Enter);
+    let dump = support::render(&mut app, 66, 12);
+    assert!(
+        support::text_block(&dump).contains("A quote is not closed: --model opus \"half"),
+        "a line with a quote open was taken, or refused without a word:\n{dump}"
+    );
+    let read = obelus_config::from_toml(
+        &std::fs::read_to_string(settings_file(&scratch)).unwrap_or_default(),
+    );
+    assert_eq!(
+        read.agent_arguments("an-agent"),
+        ["--model", "opus"],
+        "what the file had was changed by a line nobody finished"
     );
 }
 

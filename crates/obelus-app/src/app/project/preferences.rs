@@ -439,6 +439,23 @@ impl App {
                 self.set_agent_variable(&agent, &name, None);
                 true
             }
+            // Asked from the line they are now, because most changes to a
+            // line of arguments are an edit of it.
+            SettingsOutcome::EditArguments(agent) => {
+                let now = obelus_config::line_of_arguments(self.config().agent_arguments(&agent));
+                self.ask_on_the_status_row(Prompt::about(
+                    PromptKind::Arguments {
+                        agent,
+                        again: false,
+                    },
+                    now,
+                ));
+                true
+            }
+            SettingsOutcome::ClearArguments(agent) => {
+                self.set_agent_arguments(&agent, Vec::new());
+                true
+            }
             SettingsOutcome::Ignored => false,
         }
     }
@@ -861,6 +878,39 @@ impl App {
         if let Err(error) = obelus_config::save_to(&path, &self.settled.readers) {
             tracing::warn!(%error, "not saving the configuration");
             self.wrong(obelus_i18n::project::not_saved_because(error.to_string()));
+        }
+    }
+
+    /// Says what an agent is started with after its own arguments, in the
+    /// reader's file -- nothing for none.
+    ///
+    /// Nothing is started again, for the variables' reason.
+    pub(in crate::app) fn set_agent_arguments(&mut self, agent: &str, arguments: Vec<String>) {
+        self.settled.readers.set_agent_arguments(agent, arguments);
+        self.apply_project();
+        let Some(path) = self.settled.path.clone() else {
+            return;
+        };
+        if !self.settled.readable {
+            self.wrong(obelus_i18n::project::not_saved_unreadable());
+            return;
+        }
+        if let Err(error) = obelus_config::save_to(&path, &self.settled.readers) {
+            tracing::warn!(%error, "not saving the configuration");
+            self.wrong(obelus_i18n::project::not_saved_because(error.to_string()));
+        }
+    }
+
+    /// Hears the line of arguments the reader typed for an agent, and keeps
+    /// it -- or asks again, with what they typed, where a quote was left
+    /// open: half of a line is not what they meant either.
+    pub(in crate::app) fn hear_arguments(&mut self, agent: String, line: String) {
+        match obelus_config::arguments_in(&line) {
+            Some(arguments) => self.set_agent_arguments(&agent, arguments),
+            None => self.ask_on_the_status_row(Prompt::about(
+                PromptKind::Arguments { agent, again: true },
+                line,
+            )),
         }
     }
 
@@ -1778,6 +1828,7 @@ impl App {
                     obelus_i18n::project::not_for_a_project(&one.key)
                 }
                 obelus_config::Why::NotATable => obelus_i18n::project::not_a_table(&one.key),
+                obelus_config::Why::NotArguments => obelus_i18n::project::not_arguments(&one.key),
                 // Not "No workflow is called ...", which opens on the title
                 // of one of the workflows. Which setting it is goes without
                 // saying: the mark is on the line that sets it.

@@ -981,6 +981,45 @@ fn a_sign_in_is_given_what_the_reader_added() {
     );
 }
 
+/// The program that signs an agent in is not given the arguments the reader
+/// added to the agent's: those are for the agent at work, and the sign-in
+/// is a command of the agent's own that its arguments are put on the end
+/// of.
+///
+/// Broken deliberately by keeping the reader's arguments in what the
+/// sign-in is run as: the fake's `--login` was no longer its first
+/// argument, so it started as the agent and never asked for a code.
+#[test]
+fn a_sign_in_is_not_given_the_arguments_the_reader_added() {
+    let marker = marker("arguments");
+    let settings = marker.with_extension("toml");
+    std::fs::write(&settings, "[arguments]\nsigning-in = ['--the-readers']\n")
+        .expect("the settings");
+    let (mut app, events) = wired();
+    app.config_file_for_test(settings);
+    app.talk_to(
+        "signing-in",
+        Path::new(support::sh()),
+        &[
+            "tests/fixtures/signing-in-agent.sh".to_string(),
+            marker.display().to_string(),
+        ],
+    );
+    app.new_conversation();
+    app.open_a_session_for_test();
+    pump(&mut app, &events, "the sign-in card", |app| {
+        app.card().is_some_and(|card| {
+            card.choices()
+                .iter()
+                .any(|choice| choice.name == "Type a code")
+        })
+    });
+    choose(&mut app, "Type a code");
+    pump(&mut app, &events, "the sign-in to ask for a code", |app| {
+        on_the_terminal(app).contains("Code:")
+    });
+}
+
 /// A sign-in that fails stays where the reader can read why, and the
 /// question goes back up in the conversation.
 ///
