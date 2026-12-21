@@ -263,7 +263,7 @@ fn settle(
             )
         });
         if !inside {
-            return Err(obelus_i18n::install::not_in_the_archive(command));
+            return Err(obelus_i18n::install::not_inside_the_agent(command));
         }
         if let Some(parent) = program.parent() {
             std::fs::create_dir_all(parent).map_err(|error| format!("{parent:?}: {error}"))?;
@@ -283,11 +283,11 @@ fn settle(
     Ok(())
 }
 
-/// Makes an unpacked program executable.
+/// Makes an unpacked or downloaded program executable.
 ///
-/// A tar keeps its modes and a zip usually does not, so this is about zips:
-/// a downloaded agent that cannot be run is an install that looks finished
-/// and is not.
+/// A tar keeps its modes, and a zip usually does not and a bare program
+/// written out never does, so this is about those two: a downloaded agent
+/// that cannot be run is an install that looks finished and is not.
 fn make_runnable(program: &PathBuf) {
     #[cfg(unix)]
     {
@@ -503,7 +503,13 @@ mod tests {
             &into,
             "antigravity-acp",
         );
-        assert!(escape.is_err(), "it wrote outside the agent's directory");
+        // And it says so, rather than that an archive lacks a file when
+        // there was no archive. Deliberate break: the old message back.
+        assert_eq!(
+            escape,
+            Err(obelus_i18n::install::not_inside_the_agent("../escaped.exe")),
+            "it wrote outside the agent's directory, or said something else"
+        );
         assert!(!into.with_file_name("escaped.exe").exists());
         let _ = std::fs::remove_dir_all(&into);
     }

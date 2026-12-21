@@ -124,10 +124,10 @@ pub fn hashes_to(bytes: &[u8], expected: &str) -> bool {
 /// Whether a download is a program to run as it is, rather than an archive
 /// to unpack: a Windows `.exe`, an ELF, a Mach-O, or a script.
 ///
-/// The agent registry calls the field `archive` either way, and a fifth of
-/// its entries hand over the bare program on some platform -- Antigravity's
-/// on Windows, GitLab Duo's on all six -- so this is asked of the bytes
-/// before anything is taken for an archive.
+/// The agent registry calls the field `archive` either way, and four of its
+/// agents hand over the bare program on some platform -- Antigravity's on
+/// Windows, GitLab Duo's on all six -- so this is asked of the bytes before
+/// anything is taken for an archive.
 #[must_use]
 pub fn is_program(bytes: &[u8]) -> bool {
     const MAGIC: [&[u8]; 9] = [
