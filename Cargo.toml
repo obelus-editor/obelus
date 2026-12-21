@@ -334,8 +334,8 @@ gethostname = "1.1"
 # end it, which is the only part std has no call for at all.
 socket2 = { version = "0.6.5", features = ["all"] }
 # Unpacking what was downloaded: `.tar.gz` is what nearly every agent ships,
-# `.zip` is most of the rest, and `.tar.bz2` -- four entries -- says so rather
-# than pretending.
+# `.zip` is most of the rest, a few ship the bare program, and `.tar.bz2` --
+# one agent's, on six platforms -- says so rather than pretending.
 flate2 = "1.1.10"
 tar = "0.4.46"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }

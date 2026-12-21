@@ -189,11 +189,14 @@ pub enum Distribution {
         arguments: Vec<String>,
     },
     /// A downloaded archive, with the checksum the registry gave for it if
-    /// it gave one -- about half of them do.
+    /// it gave one -- about half of them do. Or the program itself, under
+    /// the same name: the registry does not tell the two apart, and the
+    /// download's first bytes do.
     Archive {
         /// Where to get it.
         archive: String,
-        /// What to run once it is unpacked, relative to where it unpacked.
+        /// What to run once it is unpacked, relative to where it unpacked --
+        /// or, where the download is the program, the name it is put under.
         command: String,
         /// What to pass it.
         arguments: Vec<String>,
