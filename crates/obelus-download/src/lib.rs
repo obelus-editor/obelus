@@ -272,6 +272,27 @@ mod tests {
             words
         );
 
+        // A zip, which is what most agents ship for Windows. Deliberate
+        // break: the `PK\x03\x04` misspelt, which refuses every one of them
+        // and left the rest of this test green.
+        let mut zipped = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zipped
+            .start_file(
+                "rain/theme.toml",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .expect("the entry");
+        std::io::Write::write_all(&mut zipped, words).expect("the words");
+        let zipped = zipped.finish().expect("the zip").into_inner();
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir_all(&into).expect("the directory");
+        super::unpack(&zipped, "rain-windows-x86_64.zip", &into).expect("unzipped");
+        assert_eq!(
+            std::fs::read(into.join("rain/theme.toml")).expect("the file"),
+            words
+        );
+
         // What a bzip2 stream starts with: a shape, and not one of these.
         let refused =
             super::unpack(b"BZh91AY&SY", "packages/rain.tar.bz2", &into).expect_err("refused");

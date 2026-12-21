@@ -470,6 +470,19 @@ mod tests {
             std::fs::read(into.join("cli_windows_x64.exe")).expect("the program"),
             program
         );
+        // A file `write` makes is not executable, and on Linux and macOS a
+        // program that cannot be run is an install that looks finished --
+        // GitLab Duo and sigit ship like this there. Deliberate break:
+        // `settle` no longer calling `make_runnable`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let modes = std::fs::metadata(into.join("cli_windows_x64.exe"))
+                .expect("the program")
+                .permissions()
+                .mode();
+            assert_ne!(modes & 0o111, 0, "not runnable: {modes:o}");
+        }
 
         let page = super::settle(
             b"<!DOCTYPE html><title>Not found</title>",
